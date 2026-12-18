@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Sổ nhập xuất hàng</title>
+<meta name="claude:search" content="Sổ ghi nhập hàng và xuất hàng theo từng ngày. Mỗi ngày chỉ sửa được trong chính ngày đó, các ngày trước tự khoá. Có tổng hợp theo tháng và xuất file Excel theo ngày hoặc theo tháng. Giống bảng tính kho đơn giản.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1b1f24;--mut:#6b7280;--bd:#e2e5ea;--pri:#2563eb;--in:#059669;--out:#dc2626;--lock:#9ca3af;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14171c;--card:#1d2127;--tx:#e8eaee;--mut:#9aa3af;--bd:#2d333b;--pri:#60a5fa;--in:#34d399;--out:#f87171;--lock:#6b7280;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#14171c;--card:#1d2127;--tx:#e8eaee;--mut:#9aa3af;--bd:#2d333b;--pri:#60a5fa;--in:#34d399;--out:#f87171;--lock:#6b7280;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1000px;margin:0 auto;padding:16px}
+h1{font-size:20px;margin:0 0 12px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;margin-bottom:14px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.tabs button{padding:8px 16px}
+button,input,select{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:8px 10px}
+button{cursor:pointer}
+button.pri,.tabs button.on{background:var(--pri);color:#fff;border-color:var(--pri)}
+button.sm{padding:4px 8px;font-size:13px}
+.grow{flex:1}
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+.form .wide{grid-column:span 2}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.stat{border:1px solid var(--bd);border-radius:10px;padding:10px}
+.stat b{display:block;font-size:22px}
+.in{color:var(--in)}.out{color:var(--out)}
+.badge{padding:3px 10px;border-radius:99px;font-size:13px;font-weight:600}
+.b-open{background:var(--in);color:#fff}.b-lock{background:var(--lock);color:#fff}
+.wrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:640px}
+th,td{padding:8px;border-bottom:1px solid var(--bd);text-align:left;white-space:nowrap}
+th{color:var(--mut);font-size:13px}
+td.n,th.n{text-align:right}
+tr.click{cursor:pointer}tr.click:hover{background:var(--bg)}
+tfoot td{font-weight:700}
+.mut{color:var(--mut);font-size:13px}
+.sw{position:relative}.sug{position:absolute;left:0;right:0;top:100%;z-index:20;background:var(--card);border:1px solid var(--bd);border-radius:8px;max-height:220px;overflow:auto;box-shadow:0 4px 12px rgba(0,0,0,.2)}
+.sug div{padding:9px 10px;cursor:pointer;display:flex;justify-content:space-between;gap:8px}.sug div:hover{background:var(--bg)}
+#login.hide{display:none!important}.hide{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>📦 Sổ nhập xuất hàng</h1>
+<div class="row tabs" style="margin-bottom:12px">
+  <button id="tDay" class="on">Theo ngày</button>
+  <button id="tMonth">Theo tháng</button>
+  <button id="tStock">Hàng tồn</button>
+  <span class="grow"></span>
+  <span id="status" class="mut"></span>
+</div>
+
+<section id="vDay">
+  <div class="card row">
+    <button id="prev">‹</button>
+    <input type="date" id="date">
+    <button id="next">›</button>
+    <button id="today">Hôm nay</button>
+    <span id="badge" class="badge"></span>
+    <span class="grow"></span>
+    <button id="xDay" class="pri">⬇ Xuất Excel ngày</button>
+  </div>
+
+  <div id="formCard" class="card">
+    <div class="form">
+      <select id="type"><option value="in">Nhập hàng</option><option value="out">Xuất hàng</option></select>
+      <div class="wide sw"><input id="item" autocomplete="off" style="width:100%" placeholder="Mã hàng (gõ để lọc, hoặc chọn mã đã có)"><div id="sug" class="sug hide"></div></div>
+      <datalist id="codes"></datalist>
+      <input id="qty" type="number" min="0" step="any" placeholder="Số lượng">
+      <input id="partner" placeholder="Khách hàng">
+      <input id="note" class="wide" placeholder="Ghi chú / số đơn">
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button id="add" class="pri">Thêm dòng</button>
+      <button id="cancel" class="hide">Huỷ sửa</button>
+      <span id="err" class="out"></span>
+    </div>
+  </div>
+
+  <div class="stats" style="margin-bottom:14px">
+    <div class="stat"><span class="mut">Đã nhập</span><b class="in" id="sIn">0</b><span class="mut" id="cIn"></span></div>
+    <div class="stat"><span class="mut">Đã xuất</span><b class="out" id="sOut">0</b><span class="mut" id="cOut"></span></div>
+    <div class="stat"><span class="mut">Chênh lệch (nhập − xuất)</span><b id="sNet">0</b></div>
+    <div class="stat"><span class="mut">Hàng tồn tại xưởng (tất cả mã)</span><b id="sStock">0</b><span class="mut" id="cStock"></span></div>
+  </div>
+
+  <div class="card wrap">
+    <b>Nhập, xuất, tồn theo từng mã hàng (trong ngày)</b>
+    <table>
+      <thead><tr><th>Mã hàng</th><th class="n">Nhập trong ngày</th><th class="n">Xuất trong ngày</th><th class="n">Tồn cuối ngày</th></tr></thead>
+      <tbody id="dCodes"></tbody>
+    </table>
+  </div>
+
+  <div class="card wrap">
+    <table>
+      <thead><tr><th>#</th><th>Giờ</th><th>Loại</th><th>Mã hàng</th><th class="n">SL</th><th>Khách hàng</th><th>Ghi chú</th><th></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p id="empty" class="mut hide">Chưa có dòng nào trong ngày này.</p>
+  </div>
+</section>
+
+<section id="vMonth" class="hide">
+  <div class="card row">
+    <input type="month" id="month">
+    <span class="grow"></span>
+    <button id="xMonth" class="pri">⬇ Xuất Excel tháng</button>
+  </div>
+  <div class="stats" style="margin-bottom:14px">
+    <div class="stat"><span class="mut">Tổng nhập tháng</span><b class="in" id="mIn">0</b></div>
+    <div class="stat"><span class="mut">Tổng xuất tháng</span><b class="out" id="mOut">0</b></div>
+    <div class="stat"><span class="mut">Chênh lệch</span><b id="mNet">0</b></div>
+  </div>
+  <div class="card wrap">
+    <table>
+      <thead><tr><th>Ngày</th><th class="n">Số dòng nhập</th><th class="n">SL nhập</th><th class="n">Số dòng xuất</th><th class="n">SL xuất</th><th>Trạng thái</th></tr></thead>
+      <tbody id="mRows"></tbody>
+    </table>
+  </div>
+  <div class="card wrap">
+    <b>Nhập, xuất, tồn theo từng mã hàng (trong tháng)</b>
+    <table>
+      <thead><tr><th>Mã hàng</th><th class="n">Nhập trong tháng</th><th class="n">Xuất trong tháng</th><th class="n">Tồn cuối tháng</th></tr></thead>
+      <tbody id="mCodes"></tbody>
+    </table>
+  </div>
+  <p class="mut">Bấm vào một ngày để xem chi tiết.</p>
+</section>
+
+<section id="vStock" class="hide">
+  <div class="card row">
+    <input id="fStock" placeholder="Lọc theo mã hàng…">
+    <span class="grow"></span>
+    <button id="xStock" class="pri">⬇ Xuất Excel hàng tồn</button>
+  </div>
+  <div class="stats" style="margin-bottom:14px">
+    <div class="stat"><span class="mut">Tổng tồn tại xưởng</span><b id="stTotal">0</b></div>
+    <div class="stat"><span class="mut">Mã còn hàng</span><b class="in" id="stOk">0</b></div>
+  </div>
+  <div class="card wrap">
+    <table>
+      <thead><tr><th>Mã hàng</th><th>Khách hàng</th><th class="n">Tổng nhập</th><th class="n">Tổng xuất</th><th class="n">Tồn</th><th>Tình trạng</th></tr></thead>
+      <tbody id="stRows"></tbody>
+    </table>
+  </div>
+  <p class="mut">Tồn = tổng nhập − tổng xuất của mã hàng đó, tính trên toàn bộ các ngày đã ghi.</p>
+</section>
+
+<p class="mut">Mỗi ngày chỉ nhập và sửa được trong đúng ngày đó (theo giờ Việt Nam, máy chủ kiểm tra). Sang ngày mới, ngày cũ tự khoá.</p>
+</main>
+<div id="login" class="hide" style="position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:50">
+  <div class="card" style="width:min(340px,90vw);margin:0">
+    <b>Nhập mật khẩu để vào sổ</b>
+    <div class="row" style="margin-top:10px"><input id="pw" type="password" class="grow" placeholder="Mật khẩu"><button id="go" class="pri">Vào</button></div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const p2 = n => String(n).padStart(2, '0');
+const iso = d => d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
+const todayStr = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
+const vn = s => s.split('-').reverse().join('/');
+const fmt = n => (Math.round(n * 1000) / 1000).toLocaleString('vi-VN');
+let data = {}, sel = todayStr(), ym = sel.slice(0, 7), mode = 'day', editId = null;
+let pw = '';
+try { pw = localStorage.getItem('nx-pw') || ''; } catch (e) {}
+
+const rowsOf = d => data[d] || [];
+const sum = (rows, t) => rows.filter(r => r.type === t).reduce((a, r) => a + (+r.qty || 0), 0);
+const cnt = (rows, t) => rows.filter(r => r.type === t).length;
+const canEdit = d => d === todayStr();
+
+/* ---------- lưu trữ (Google Sheets qua /api/rows) ---------- */
+async function api(method, body) {
+  const r = await fetch('/api/rows', { method, headers: { 'Content-Type': 'application/json', 'x-password': pw }, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401) { showLogin(); throw new Error('Cần mật khẩu'); }
+  if (!r.ok) throw new Error(j.error || 'Lỗi máy chủ');
+  return j;
+}
+async function refresh() {
+  try {
+    const j = await api('GET'); data = {};
+    j.rows.forEach(r => (data[r.date] = data[r.date] || []).push(r));
+    $('status').textContent = 'Đã đồng bộ ' + new Date().toLocaleTimeString('vi-VN');
+    render();
+  } catch (e) { $('status').textContent = e.message; }
+}
+function showLogin() { $('login').classList.remove('hide'); $('pw').focus(); }
+$('go').onclick = async () => {
+  pw = $('pw').value; try { localStorage.setItem('nx-pw', pw); } catch (e) {}
+  $('login').classList.add('hide'); $('status').textContent = 'Đang tải…'; await refresh();
+};
+$('pw').onkeydown = e => { if (e.key === 'Enter') $('go').click(); };
+function init() { render(); refresh(); setInterval(() => { if (!document.hidden) refresh(); }, 30000); }
+
+/* ---------- hiển thị ---------- */
+function cell(tr, text, cls) { const td = document.createElement('td'); td.textContent = text; if (cls) td.className = cls; tr.appendChild(td); return td; }
+function render() {
+  $('tDay').classList.toggle('on', mode === 'day'); $('tMonth').classList.toggle('on', mode === 'month');
+  $('tStock').classList.toggle('on', mode === 'stock');
+  $('vDay').classList.toggle('hide', mode !== 'day'); $('vMonth').classList.toggle('hide', mode !== 'month'); $('vStock').classList.toggle('hide', mode !== 'stock');
+  fillCodes();
+  mode === 'day' ? renderDay() : mode === 'month' ? renderMonth() : renderStock();
+}
+function renderDay() {
+  const rows = rowsOf(sel), open = canEdit(sel);
+  $('date').value = sel;
+  const b = $('badge');
+  b.textContent = open ? '🔓 Đang mở' : (sel > todayStr() ? '⏳ Chưa tới ngày' : '🔒 Đã khoá');
+  b.className = 'badge ' + (open ? 'b-open' : 'b-lock');
+  $('formCard').classList.toggle('hide', !open);
+  $('sIn').textContent = fmt(sum(rows, 'in')); $('sOut').textContent = fmt(sum(rows, 'out'));
+  $('cIn').textContent = cnt(rows, 'in') + ' dòng'; $('cOut').textContent = cnt(rows, 'out') + ' dòng';
+  const net = sum(rows, 'in') - sum(rows, 'out'); $('sNet').textContent = fmt(net);
+  const sl = stockList(); $('sStock').textContent = fmt(sl.reduce((a, s) => a + s.in - s.out, 0)); $('cStock').textContent = sl.filter(s => s.in - s.out > 0).length + '/' + sl.length + ' mã còn hàng';
+  renderCodes('dCodes', codeSummary(sel, sel));
+  const tb = $('rows'); tb.textContent = '';
+  rows.forEach((r, i) => {
+    const tr = document.createElement('tr');
+    cell(tr, i + 1); cell(tr, r.time || '');
+    cell(tr, r.type === 'in' ? 'Nhập' : 'Xuất', r.type === 'in' ? 'in' : 'out');
+    cell(tr, r.item); cell(tr, fmt(+r.qty || 0), 'n'); cell(tr, r.partner || ''); cell(tr, r.note || '');
+    const td = cell(tr, '');
+    if (open) {
+      const e = document.createElement('button'); e.className = 'sm'; e.textContent = 'Sửa'; e.onclick = () => startEdit(r.id);
+      const x = document.createElement('button'); x.className = 'sm'; x.textContent = 'Xoá'; x.style.marginLeft = '4px'; x.onclick = () => del(r.id);
+      td.append(e, x);
+    }
+    tb.appendChild(tr);
+  });
+  $('empty').classList.toggle('hide', rows.length > 0);
+}
+function daysOf(ymStr) {
+  const [y, m] = ymStr.split('-').map(Number), n = new Date(y, m, 0).getDate();
+  return Array.from({ length: n }, (_, i) => ymStr + '-' + p2(i + 1));
+}
+function renderMonth() {
+  $('month').value = ym;
+  const tb = $('mRows'); tb.textContent = ''; let ti = 0, to = 0;
+  daysOf(ym).forEach(d => {
+    const rows = rowsOf(d), a = sum(rows, 'in'), o = sum(rows, 'out'); ti += a; to += o;
+    const tr = document.createElement('tr'); tr.className = 'click';
+    tr.onclick = () => { sel = d; mode = 'day'; render(); };
+    cell(tr, vn(d)); cell(tr, cnt(rows, 'in'), 'n'); cell(tr, fmt(a), 'n'); cell(tr, cnt(rows, 'out'), 'n'); cell(tr, fmt(o), 'n');
+    cell(tr, d === todayStr() ? '🔓 Hôm nay' : d > todayStr() ? '⏳ Chưa tới' : '🔒 Đã khoá');
+    tb.appendChild(tr);
+  });
+  $('mIn').textContent = fmt(ti); $('mOut').textContent = fmt(to); $('mNet').textContent = fmt(ti - to);
+  renderCodes('mCodes', codeSummary(ym + '-01', ym + '-31'));
+}
+
+/* ---------- mã hàng & hàng tồn ---------- */
+function stockMap() {
+  const m = {};
+  Object.keys(data).sort().forEach(d => rowsOf(d).forEach(r => {
+    const k = (r.item || '').trim().toLowerCase(); if (!k) return;
+    const s = m[k] || (m[k] = { code: r.item.trim(), partner: r.partner || '', note: r.note || '', in: 0, out: 0 });
+    if (r.type === 'in') s.in += +r.qty || 0; else s.out += +r.qty || 0;
+  }));
+  return m;
+}
+const stockList = () => Object.values(stockMap()).sort((a, b) => a.code.localeCompare(b.code));
+const stState = t => t > 0 ? 'Còn hàng' : t === 0 ? 'Hết hàng' : 'Âm (kiểm tra lại)';
+let codesKey = '';
+function fillCodes() {
+  const list = stockList().map(s => s.code), key = list.join('\u0001');
+  if (key === codesKey) return; codesKey = key;
+  const dlEl = $('codes'); dlEl.textContent = '';
+  list.forEach(c => { const o = document.createElement('option'); o.value = c; dlEl.appendChild(o); });
+}
+function pick(s) {
+  $('item').value = s.code;
+  if (!editId) { $('partner').value = s.partner; $('note').value = s.note; }
+  $('sug').classList.add('hide'); $('qty').focus();
+}
+function showSug() {
+  const f = $('item').value.trim().toLowerCase(), box = $('sug'); box.textContent = '';
+  const list = stockList().filter(s => !f || s.code.toLowerCase().includes(f)).slice(0, 30);
+  if (!list.length) { box.classList.add('hide'); return; }
+  list.forEach(s => {
+    const d = document.createElement('div'), a = document.createElement('span'), b = document.createElement('span');
+    a.textContent = s.code; b.className = 'mut'; b.textContent = 'tồn ' + fmt(s.in - s.out) + (s.partner ? ' · ' + s.partner : '');
+    d.append(a, b); d.onpointerdown = e => { e.preventDefault(); pick(s); }; box.appendChild(d);
+  });
+  box.classList.remove('hide');
+}
+$('item').oninput = showSug; $('item').onfocus = showSug;
+$('item').onblur = () => {
+  $('sug').classList.add('hide'); if (editId) return;
+  const s = stockMap()[$('item').value.trim().toLowerCase()];
+  if (s) { $('item').value = s.code; if (!$('partner').value) $('partner').value = s.partner; if (!$('note').value) $('note').value = s.note; }
+};
+function codeSummary(from, to) {
+  const m = {};
+  Object.keys(data).sort().forEach(d => {
+    if (d > to) return;
+    rowsOf(d).forEach(r => {
+      const k = (r.item || '').trim().toLowerCase(); if (!k) return;
+      const s = m[k] || (m[k] = { code: r.item.trim(), pin: 0, pout: 0, tin: 0, tout: 0 }), q = +r.qty || 0, inP = d >= from;
+      if (r.type === 'in') { s.tin += q; if (inP) s.pin += q; } else { s.tout += q; if (inP) s.pout += q; }
+    });
+  });
+  return Object.values(m).filter(s => s.pin || s.pout).sort((a, b) => a.code.localeCompare(b.code));
+}
+function renderCodes(id, list) {
+  const tb = $(id); tb.textContent = '';
+  list.forEach(s => {
+    const tr = document.createElement('tr'), t = s.tin - s.tout;
+    cell(tr, s.code); cell(tr, fmt(s.pin), 'n in'); cell(tr, fmt(s.pout), 'n out'); cell(tr, fmt(t), 'n');
+    tb.appendChild(tr);
+  });
+  if (!list.length) { const tr = document.createElement('tr'), td = cell(tr, 'Chưa có dữ liệu'); td.className = 'mut'; tb.appendChild(tr); }
+}
+function renderStock() {
+  const f = $('fStock').value.trim().toLowerCase(), list = stockList(), tb = $('stRows'); tb.textContent = '';
+  let tot = 0, ok = 0;
+  list.forEach(s => {
+    const t = s.in - s.out; tot += t; if (t > 0) ok++;
+    if (f && !s.code.toLowerCase().includes(f)) return;
+    const tr = document.createElement('tr');
+    cell(tr, s.code); cell(tr, s.partner); cell(tr, fmt(s.in), 'n'); cell(tr, fmt(s.out), 'n'); cell(tr, fmt(t), 'n ' + (t > 0 ? 'in' : 'out')); cell(tr, stState(t));
+    tb.appendChild(tr);
+  });
+  $('stTotal').textContent = fmt(tot); $('stOk').textContent = ok + '/' + list.length;
+}
+$('fStock').oninput = renderStock;
+const stockAoa = () => [['Mã hàng', 'Khách hàng', 'Tổng nhập', 'Tổng xuất', 'Tồn kho', 'Tình trạng'], ...stockList().map(s => [s.code, s.partner, s.in, s.out, s.in - s.out, stState(s.in - s.out)])];
+
+/* ---------- thao tác (chỉ ngày hôm nay) ---------- */
+function clearForm() { ['item', 'qty', 'partner', 'note'].forEach(k => $(k).value = ''); editId = null; $('add').textContent = 'Thêm dòng'; $('cancel').classList.add('hide'); $('err').textContent = ''; }
+function startEdit(id) {
+  if (!canEdit(sel)) return;
+  const r = rowsOf(sel).find(x => x.id === id); if (!r) return;
+  editId = id; $('type').value = r.type; $('item').value = r.item; $('qty').value = r.qty; $('partner').value = r.partner || ''; $('note').value = r.note || '';
+  $('add').textContent = 'Lưu thay đổi'; $('cancel').classList.remove('hide'); $('item').focus();
+}
+async function del(id) {
+  if (!canEdit(sel) || !confirm('Xoá dòng này?')) return;
+  try { await api('DELETE', { id }); await refresh(); } catch (e) { $('err').textContent = e.message; }
+}
+$('add').onclick = async () => {
+  if (!canEdit(sel)) { $('err').textContent = 'Ngày này đã khoá.'; return; }
+  let item = $('item').value.trim(); const qty = parseFloat($('qty').value);
+  if (!item || !(qty >= 0)) { $('err').textContent = 'Nhập mã hàng và số lượng.'; return; }
+  const ex = stockMap()[item.toLowerCase()]; if (ex) item = ex.code;
+  const body = { type: $('type').value, item, qty, partner: $('partner').value.trim(), note: $('note').value.trim() };
+  $('add').disabled = true;
+  try {
+    if (editId) await api('PUT', { id: editId, ...body }); else await api('POST', body);
+    clearForm(); await refresh();
+  } catch (e) { $('err').textContent = e.message; }
+  $('add').disabled = false;
+};
+$('cancel').onclick = clearForm;
+
+/* ---------- điều hướng ---------- */
+const shift = n => { const d = new Date(sel + 'T00:00:00'); d.setDate(d.getDate() + n); sel = iso(d); clearForm(); render(); };
+$('prev').onclick = () => shift(-1); $('next').onclick = () => shift(1);
+$('today').onclick = () => { sel = todayStr(); render(); };
+$('date').onchange = e => { if (e.target.value) { sel = e.target.value; clearForm(); render(); } };
+$('month').onchange = e => { if (e.target.value) { ym = e.target.value; render(); } };
+$('tDay').onclick = () => { mode = 'day'; render(); };
+$('tMonth').onclick = () => { mode = 'month'; ym = sel.slice(0, 7); render(); };
+$('tStock').onclick = () => { mode = 'stock'; render(); };
+
+/* ---------- xuất Excel ---------- */
+const HEAD = ['STT', 'Ngày', 'Giờ', 'Loại', 'Mã hàng', 'Số lượng', 'Khách hàng', 'Ghi chú'];
+const line = (r, i, d) => [i + 1, vn(d), r.time || '', r.type === 'in' ? 'Nhập' : 'Xuất', r.item, +r.qty || 0, r.partner || '', r.note || ''];
+function save(wb, name) { XLSX.writeFile(wb, name); $('status').textContent = 'Đã xuất ' + name; }
+$('xDay').onclick = () => {
+  const rows = rowsOf(sel), aoa = [HEAD, ...rows.map((r, i) => line(r, i, sel)), [], ['', '', '', 'Tổng nhập', '', sum(rows, 'in')], ['', '', '', 'Tổng xuất', '', sum(rows, 'out')]];
+  const ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = [6, 12, 8, 8, 28, 10, 10, 22, 26].map(w => ({ wch: w }));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Ngày ' + sel.split('-').reverse().join('-').slice(0, 5));
+  save(wb, 'nhap-xuat-' + sel + '.xlsx');
+};
+$('xMonth').onclick = () => {
+  const days = daysOf(ym), sm = [['Ngày', 'Số dòng nhập', 'SL nhập', 'Số dòng xuất', 'SL xuất']];
+  let ti = 0, to = 0; const all = [HEAD];
+  days.forEach(d => { const r = rowsOf(d), a = sum(r, 'in'), o = sum(r, 'out'); ti += a; to += o; sm.push([vn(d), cnt(r, 'in'), a, cnt(r, 'out'), o]); r.forEach((x, i) => all.push(line(x, i, d))); });
+  sm.push([], ['Tổng tháng', '', ti, '', to], ['Chênh lệch (nhập − xuất)', '', ti - to]);
+  const w1 = XLSX.utils.aoa_to_sheet(sm); w1['!cols'] = [24, 14, 12, 14, 12].map(w => ({ wch: w }));
+  const w2 = XLSX.utils.aoa_to_sheet(all); w2['!cols'] = [6, 12, 8, 8, 28, 10, 10, 22, 26].map(w => ({ wch: w }));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, w1, 'Tổng hợp tháng'); XLSX.utils.book_append_sheet(wb, w2, 'Chi tiết');
+  const w3 = XLSX.utils.aoa_to_sheet(stockAoa()); w3['!cols'] = [20, 22, 12, 12, 12, 18].map(w => ({ wch: w })); XLSX.utils.book_append_sheet(wb, w3, 'Hàng tồn');
+  const w4 = XLSX.utils.aoa_to_sheet([['Mã hàng', 'Nhập trong tháng', 'Xuất trong tháng', 'Tồn cuối tháng'], ...codeSummary(ym + '-01', ym + '-31').map(s => [s.code, s.pin, s.pout, s.tin - s.tout])]); w4['!cols'] = [20, 18, 18, 16].map(w => ({ wch: w })); XLSX.utils.book_append_sheet(wb, w4, 'Theo mã hàng');
+  save(wb, 'nhap-xuat-thang-' + ym + '.xlsx');
+};
+
+$('xStock').onclick = () => {
+  const ws = XLSX.utils.aoa_to_sheet(stockAoa()); ws['!cols'] = [20, 22, 12, 12, 12, 18].map(w => ({ wch: w }));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Hàng tồn');
+  save(wb, 'hang-ton-' + todayStr() + '.xlsx');
+};
+render(); init();
+</script>
+</body>
+</html>
