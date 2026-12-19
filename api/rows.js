@@ -1,6 +1,5 @@
 const { google } = require('googleapis');
 
-const TAB = process.env.SHEET_TAB || 'Data';
 const HEAD = ['id', 'date', 'time', 'type', 'item', 'qty', 'partner', 'note'];
 
 // Chuẩn hoá khoá: bỏ ngoặc kép, đổi \n thành xuống dòng, dựng lại đúng định dạng PEM
@@ -30,13 +29,16 @@ function vnNow() {
   };
 }
 
+const qt = t => `'${t.replace(/'/g, "''")}'`;
 const toRow = (v, n) => ({ id: v[0], date: v[1], time: v[2], type: v[3], item: v[4], qty: parseFloat(v[5]) || 0, partner: v[6] || '', note: v[7] || '', _n: n });
+const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 
-async function readAll(sheets) {
-  const r = await sheets.spreadsheets.values.get({ spreadsheetId: process.env.SHEET_ID, range: `${TAB}!A1:H` });
+async function readAll(sheets, tab) {
+  const id = process.env.SHEET_ID;
+  const r = await sheets.spreadsheets.values.get({ spreadsheetId: id, range: `${qt(tab)}!A1:H` });
   const vals = r.data.values || [];
   if (!vals.length || vals[0][0] !== 'id') {
-    await sheets.spreadsheets.values.update({ spreadsheetId: process.env.SHEET_ID, range: `${TAB}!A1:H1`, valueInputOption: 'RAW', requestBody: { values: [HEAD] } });
+    await sheets.spreadsheets.values.update({ spreadsheetId: id, range: `${qt(tab)}!A1:H1`, valueInputOption: 'RAW', requestBody: { values: [HEAD] } });
     return [];
   }
   return vals.slice(1).map((v, i) => toRow(v, i + 2)).filter(r => r.id);
@@ -46,7 +48,7 @@ function clean(b) {
   const type = b.type === 'out' ? 'out' : 'in';
   const item = String(b.item || '').trim().slice(0, 100);
   const qty = Number(b.qty);
-  if (!item || !(qty >= 0)) throw Object.assign(new Error('Thiếu mã hàng hoặc số lượng'), { status: 400 });
+  if (!item || !(qty >= 0)) throw bad('Thiếu mã hàng hoặc số lượng');
   return { type, item, qty, partner: String(b.partner || '').slice(0, 200), note: String(b.note || '').slice(0, 500) };
 }
 
@@ -58,21 +60,42 @@ module.exports = async (req, res) => {
     const missing = ['SHEET_ID', 'GOOGLE_CLIENT_EMAIL', 'GOOGLE_PRIVATE_KEY'].filter(k => !(process.env[k] || '').trim());
     if (missing.length) return res.status(500).json({ error: 'Vercel chưa nhận được biến: ' + missing.join(', ') + '. Kiểm tra tên biến, tick Production và Redeploy.' });
     if (!/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(process.env.GOOGLE_PRIVATE_KEY)) return res.status(500).json({ error: 'GOOGLE_PRIVATE_KEY không đúng định dạng: thiếu dòng -----BEGIN PRIVATE KEY-----' });
+
     const sheets = sheetsClient();
-    const rows = await readAll(sheets);
+    const spreadsheetId = process.env.SHEET_ID;
+    const body = req.method === 'GET' ? {} : (typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {}));
+
+    // Mỗi tab trong Sheet là một bộ phận (tab bắt đầu bằng _ bị ẩn khỏi danh sách)
+    const meta = await sheets.spreadsheets.get({ spreadsheetId, fields: 'sheets.properties.title' });
+    const allTitles = meta.data.sheets.map(s => s.properties.title);
+    const depts = allTitles.filter(t => !t.startsWith('_'));
+
+    if (req.method === 'POST' && body.action === 'addDept') {
+      const name = String(body.name || '').trim();
+      if (!name || name.length > 30 || /[\\/?*\[\]:'"!]/.test(name) || name.startsWith('_')) throw bad('Tên bộ phận không hợp lệ (tối đa 30 ký tự, không dùng \\ / ? * [ ] : \' " !)');
+      if (allTitles.some(t => t.toLowerCase() === name.toLowerCase())) throw bad('Bộ phận này đã có');
+      await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests: [{ addSheet: { properties: { title: name } } }] } });
+      await readAll(sheets, name); // tạo dòng tiêu đề
+      return res.status(200).json({ ok: true, name });
+    }
+
+    const want = String((req.method === 'GET' ? (req.query && req.query.dept) : body.dept) || '').trim();
+    if (req.method !== 'GET' && !depts.includes(want)) throw bad('Bộ phận không tồn tại');
+    const tab = depts.includes(want) ? want : depts[0];
+    if (!tab) throw bad('Sheet chưa có tab nào để làm bộ phận');
+
+    const rows = await readAll(sheets, tab);
     const { date, time } = vnNow();
 
     if (req.method === 'GET') {
-      return res.status(200).json({ today: date, rows: rows.map(({ _n, ...r }) => r) });
+      return res.status(200).json({ today: date, depts, dept: tab, rows: rows.map(({ _n, ...r }) => r) });
     }
-
-    const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
 
     if (req.method === 'POST') {
       const c = clean(body);
       const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
       await sheets.spreadsheets.values.append({
-        spreadsheetId: process.env.SHEET_ID, range: `${TAB}!A:H`, valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS',
+        spreadsheetId, range: `${qt(tab)}!A:H`, valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS',
         requestBody: { values: [[id, date, time, c.type, c.item, c.qty, c.partner, c.note]] },
       });
       return res.status(200).json({ ok: true, id });
@@ -85,14 +108,14 @@ module.exports = async (req, res) => {
     if (req.method === 'PUT') {
       const c = clean(body);
       await sheets.spreadsheets.values.update({
-        spreadsheetId: process.env.SHEET_ID, range: `${TAB}!A${row._n}:H${row._n}`, valueInputOption: 'RAW',
+        spreadsheetId, range: `${qt(tab)}!A${row._n}:H${row._n}`, valueInputOption: 'RAW',
         requestBody: { values: [[row.id, row.date, row.time, c.type, c.item, c.qty, c.partner, c.note]] },
       });
       return res.status(200).json({ ok: true });
     }
 
     if (req.method === 'DELETE') {
-      await sheets.spreadsheets.values.clear({ spreadsheetId: process.env.SHEET_ID, range: `${TAB}!A${row._n}:H${row._n}` });
+      await sheets.spreadsheets.values.clear({ spreadsheetId, range: `${qt(tab)}!A${row._n}:H${row._n}` });
       return res.status(200).json({ ok: true });
     }
 
@@ -100,7 +123,7 @@ module.exports = async (req, res) => {
   } catch (e) {
     const msg = e.message || '';
     const hint = /permission/i.test(msg)
-      ? ' | Email máy chủ đang dùng: ' + (process.env.GOOGLE_CLIENT_EMAIL || '').trim() + ' | SHEET_ID bắt đầu bằng: ' + (process.env.SHEET_ID || '').trim().slice(0, 8) + '... (' + (process.env.SHEET_ID || '').trim().length + ' ký tự). Hãy chia sẻ Editor đúng email này cho đúng Sheet có ID đó.'
+      ? ' | Email máy chủ đang dùng: ' + (process.env.GOOGLE_CLIENT_EMAIL || '').trim() + ' | SHEET_ID bắt đầu bằng: ' + (process.env.SHEET_ID || '').trim().slice(0, 8) + '... Hãy chia sẻ Editor đúng email này cho đúng Sheet.'
       : '';
     return res.status(e.status || 500).json({ error: e.status ? e.message : 'Lỗi kết nối Google Sheets: ' + msg + hint });
   }

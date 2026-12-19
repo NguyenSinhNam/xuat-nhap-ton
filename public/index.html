@@ -47,6 +47,7 @@ tfoot td{font-weight:700}
 <body>
 <main>
 <h1>📦 Sổ nhập xuất hàng</h1>
+<div class="card row"><b>Bộ phận:</b><select id="dept"><option>Đang tải…</option></select><button id="addDept">+ Thêm bộ phận</button><span class="mut">Mỗi bộ phận ghi vào một tab riêng trong Google Sheet.</span></div>
 <div class="row tabs" style="margin-bottom:12px">
   <button id="tDay" class="on">Theo ngày</button>
   <button id="tMonth">Theo tháng</button>
@@ -170,6 +171,8 @@ const todayStr = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/
 const vn = s => s.split('-').reverse().join('/');
 const fmt = n => (Math.round(n * 1000) / 1000).toLocaleString('vi-VN');
 let data = {}, sel = todayStr(), ym = sel.slice(0, 7), mode = 'day', editId = null;
+let dept = '', depts = [];
+try { dept = localStorage.getItem('nx-dept') || ''; } catch (e) {}
 let pw = '';
 try { pw = localStorage.getItem('nx-pw') || ''; } catch (e) {}
 
@@ -180,20 +183,37 @@ const canEdit = d => d === todayStr();
 
 /* ---------- lưu trữ (Google Sheets qua /api/rows) ---------- */
 async function api(method, body) {
-  const r = await fetch('/api/rows', { method, headers: { 'Content-Type': 'application/json', 'x-password': pw }, body: body ? JSON.stringify(body) : undefined });
+  const url = '/api/rows' + (method === 'GET' ? '?dept=' + encodeURIComponent(dept) : '');
+  const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json', 'x-password': pw }, body: body ? JSON.stringify({ dept, ...body }) : undefined });
   const j = await r.json().catch(() => ({}));
   if (r.status === 401) { showLogin(); throw new Error('Cần mật khẩu'); }
   if (!r.ok) throw new Error(j.error || 'Lỗi máy chủ');
   return j;
 }
+const slug = () => (dept || 'bo-phan').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').replace(/[^a-zA-Z0-9]+/g, '-').toLowerCase();
+function fillDepts() {
+  const sel2 = $('dept'); sel2.textContent = '';
+  depts.forEach(n => { const o = document.createElement('option'); o.value = n; o.textContent = n; sel2.appendChild(o); });
+  sel2.value = dept;
+}
 async function refresh() {
+  const asked = dept;
   try {
-    const j = await api('GET'); data = {};
+    const j = await api('GET');
+    if (asked !== dept) return;
+    depts = j.depts; dept = j.dept; try { localStorage.setItem('nx-dept', dept); } catch (e) {}
+    fillDepts(); data = {};
     j.rows.forEach(r => (data[r.date] = data[r.date] || []).push(r));
     $('status').textContent = 'Đã đồng bộ ' + new Date().toLocaleTimeString('vi-VN');
     render();
   } catch (e) { $('status').textContent = e.message; }
 }
+$('dept').onchange = e => { dept = e.target.value; try { localStorage.setItem('nx-dept', dept); } catch (x) {} data = {}; clearForm(); render(); refresh(); };
+$('addDept').onclick = async () => {
+  const name = (prompt('Tên bộ phận mới:') || '').trim(); if (!name) return;
+  try { const j = await api('POST', { action: 'addDept', name }); dept = j.name; data = {}; clearForm(); await refresh(); }
+  catch (e) { alert(e.message); }
+};
 function showLogin() { $('login').classList.remove('hide'); $('pw').focus(); }
 $('go').onclick = async () => {
   pw = $('pw').value; try { localStorage.setItem('nx-pw', pw); } catch (e) {}
@@ -380,7 +400,7 @@ $('xDay').onclick = () => {
   const rows = rowsOf(sel), aoa = [HEAD, ...rows.map((r, i) => line(r, i, sel)), [], ['', '', '', 'Tổng nhập', '', sum(rows, 'in')], ['', '', '', 'Tổng xuất', '', sum(rows, 'out')]];
   const ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = [6, 12, 8, 8, 28, 10, 10, 22, 26].map(w => ({ wch: w }));
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Ngày ' + sel.split('-').reverse().join('-').slice(0, 5));
-  save(wb, 'nhap-xuat-' + sel + '.xlsx');
+  save(wb, 'nhap-xuat-' + slug() + '-' + sel + '.xlsx');
 };
 $('xMonth').onclick = () => {
   const days = daysOf(ym), sm = [['Ngày', 'Số dòng nhập', 'SL nhập', 'Số dòng xuất', 'SL xuất']];
@@ -392,13 +412,13 @@ $('xMonth').onclick = () => {
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, w1, 'Tổng hợp tháng'); XLSX.utils.book_append_sheet(wb, w2, 'Chi tiết');
   const w3 = XLSX.utils.aoa_to_sheet(stockAoa()); w3['!cols'] = [20, 22, 12, 12, 12, 18].map(w => ({ wch: w })); XLSX.utils.book_append_sheet(wb, w3, 'Hàng tồn');
   const w4 = XLSX.utils.aoa_to_sheet([['Mã hàng', 'Nhập trong tháng', 'Xuất trong tháng', 'Tồn cuối tháng'], ...codeSummary(ym + '-01', ym + '-31').map(s => [s.code, s.pin, s.pout, s.tin - s.tout])]); w4['!cols'] = [20, 18, 18, 16].map(w => ({ wch: w })); XLSX.utils.book_append_sheet(wb, w4, 'Theo mã hàng');
-  save(wb, 'nhap-xuat-thang-' + ym + '.xlsx');
+  save(wb, 'nhap-xuat-thang-' + slug() + '-' + ym + '.xlsx');
 };
 
 $('xStock').onclick = () => {
   const ws = XLSX.utils.aoa_to_sheet(stockAoa()); ws['!cols'] = [20, 22, 12, 12, 12, 18].map(w => ({ wch: w }));
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Hàng tồn');
-  save(wb, 'hang-ton-' + todayStr() + '.xlsx');
+  save(wb, 'hang-ton-' + slug() + '-' + todayStr() + '.xlsx');
 };
 render(); init();
 </script>
