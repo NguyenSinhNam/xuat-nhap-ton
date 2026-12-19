@@ -3,10 +3,19 @@ const { google } = require('googleapis');
 const TAB = process.env.SHEET_TAB || 'Data';
 const HEAD = ['id', 'date', 'time', 'type', 'item', 'qty', 'partner', 'note'];
 
+// Chuẩn hoá khoá: bỏ ngoặc kép, đổi \n thành xuống dòng, dựng lại đúng định dạng PEM
+function fixKey(k) {
+  k = (k || '').trim().replace(/^["']+|["',]+$/g, '').replace(/\\+n/g, '\n');
+  const m = k.match(/-----BEGIN ([A-Z ]*PRIVATE KEY)-----([\s\S]*?)-----END \1-----/);
+  if (!m) return k;
+  const lines = m[2].replace(/\s+/g, '').match(/.{1,64}/g) || [];
+  return `-----BEGIN ${m[1]}-----\n${lines.join('\n')}\n-----END ${m[1]}-----\n`;
+}
+
 function sheetsClient() {
   const auth = new google.auth.JWT({
     email: process.env.GOOGLE_CLIENT_EMAIL,
-    key: (process.env.GOOGLE_PRIVATE_KEY || '').replace(/\\n/g, '\n'),
+    key: fixKey(process.env.GOOGLE_PRIVATE_KEY),
     scopes: ['https://www.googleapis.com/auth/spreadsheets'],
   });
   return google.sheets({ version: 'v4', auth });
