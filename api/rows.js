@@ -55,6 +55,9 @@ module.exports = async (req, res) => {
     if (!process.env.APP_PASSWORD || req.headers['x-password'] !== process.env.APP_PASSWORD) {
       return res.status(401).json({ error: 'Sai mật khẩu' });
     }
+    const missing = ['SHEET_ID', 'GOOGLE_CLIENT_EMAIL', 'GOOGLE_PRIVATE_KEY'].filter(k => !(process.env[k] || '').trim());
+    if (missing.length) return res.status(500).json({ error: 'Vercel chưa nhận được biến: ' + missing.join(', ') + '. Kiểm tra tên biến, tick Production và Redeploy.' });
+    if (!/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(process.env.GOOGLE_PRIVATE_KEY)) return res.status(500).json({ error: 'GOOGLE_PRIVATE_KEY không đúng định dạng: thiếu dòng -----BEGIN PRIVATE KEY-----' });
     const sheets = sheetsClient();
     const rows = await readAll(sheets);
     const { date, time } = vnNow();
@@ -95,6 +98,10 @@ module.exports = async (req, res) => {
 
     return res.status(405).json({ error: 'Method not allowed' });
   } catch (e) {
-    return res.status(e.status || 500).json({ error: e.status ? e.message : 'Lỗi kết nối Google Sheets: ' + (e.message || '') });
+    const msg = e.message || '';
+    const hint = /permission/i.test(msg)
+      ? ' | Email máy chủ đang dùng: ' + (process.env.GOOGLE_CLIENT_EMAIL || '').trim() + ' | SHEET_ID bắt đầu bằng: ' + (process.env.SHEET_ID || '').trim().slice(0, 8) + '... (' + (process.env.SHEET_ID || '').trim().length + ' ký tự). Hãy chia sẻ Editor đúng email này cho đúng Sheet có ID đó.'
+      : '';
+    return res.status(e.status || 500).json({ error: e.status ? e.message : 'Lỗi kết nối Google Sheets: ' + msg + hint });
   }
 };
