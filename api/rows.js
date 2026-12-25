@@ -1,7 +1,7 @@
 const { google } = require('googleapis');
 const crypto = require('crypto');
 
-// --- Mật khẩu: mỗi bộ phận một mật khẩu, quản lý có một mật khẩu xem tất cả ---
+/* ===================== Mật khẩu ===================== */
 const same = (a, b) => { const h = x => crypto.createHash('sha256').update(String(x)).digest(); return crypto.timingSafeEqual(h(a), h(b)); };
 function deptPasswords() {
   const m = {};
@@ -19,10 +19,23 @@ function identify(pw) {
   for (const k of Object.keys(m)) if (same(pw, m[k])) return { role: 'dept', dept: k };
   return null;
 }
+// Chống dò mật khẩu: tối đa 8 lần sai trong 10 phút cho mỗi địa chỉ IP (tính trong từng máy chủ)
+const fails = {};
+function tooMany(ip) { const f = fails[ip]; return f && f.n >= 8 && Date.now() - f.t < 600000; }
+function noteFail(ip) { const f = fails[ip]; if (!f || Date.now() - f.t > 600000) fails[ip] = { n: 1, t: Date.now() }; else f.n++; }
 
-const HEAD = ['id', 'date', 'time', 'type', 'item', 'qty', 'partner', 'note'];
+/* ===================== Hằng số ===================== */
+const HEAD = ['id', 'date', 'time', 'type', 'item', 'qty', 'partner', 'note', 'user'];
+const CAT_TAB = '_DanhMuc', CAT_HEAD = ['code', 'name', 'min'];
+const LOG_TAB = '_NhatKy', LOG_HEAD = ['time', 'dept', 'user', 'action', 'detail'];
+const SID = () => process.env.SHEET_ID;
+const flag = n => ['1', 'true', 'yes'].includes(String(process.env[n] || '').toLowerCase());
+// Khoá so khớp mã hàng: bỏ hoa thường, dấu cách, gạch ngang (A-01, a 01 và A01 là cùng một mã)
+const norm = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+const qt = t => `'${t.replace(/'/g, "''")}'`;
+const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
+const signed = r => (r.type === 'in' ? r.qty : -r.qty);
 
-// Chuẩn hoá khoá: bỏ ngoặc kép, đổi \n thành xuống dòng, dựng lại đúng định dạng PEM
 function fixKey(k) {
   k = (k || '').trim().replace(/^["']+|["',]+$/g, '').replace(/\\+n/g, '\n');
   const m = k.match(/-----BEGIN ([A-Z ]*PRIVATE KEY)-----([\s\S]*?)-----END \1-----/);
@@ -30,117 +43,235 @@ function fixKey(k) {
   const lines = m[2].replace(/\s+/g, '').match(/.{1,64}/g) || [];
   return `-----BEGIN ${m[1]}-----\n${lines.join('\n')}\n-----END ${m[1]}-----\n`;
 }
-
 function sheetsClient() {
-  const auth = new google.auth.JWT({
-    email: process.env.GOOGLE_CLIENT_EMAIL,
-    key: fixKey(process.env.GOOGLE_PRIVATE_KEY),
-    scopes: ['https://www.googleapis.com/auth/spreadsheets'],
-  });
+  const auth = new google.auth.JWT({ email: process.env.GOOGLE_CLIENT_EMAIL, key: fixKey(process.env.GOOGLE_PRIVATE_KEY), scopes: ['https://www.googleapis.com/auth/spreadsheets'] });
   return google.sheets({ version: 'v4', auth });
 }
-
-// Ngày và giờ theo múi giờ Việt Nam, do máy chủ quyết định
 function vnNow() {
   const d = new Date();
   return {
     date: d.toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }),
     time: d.toLocaleTimeString('en-GB', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit' }),
+    stamp: d.toLocaleString('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }),
   };
 }
 
-const qt = t => `'${t.replace(/'/g, "''")}'`;
-const toRow = (v, n) => ({ id: v[0], date: v[1], time: v[2], type: v[3], item: v[4], qty: parseFloat(v[5]) || 0, partner: v[6] || '', note: v[7] || '', _n: n });
-const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
+/* ===================== Nhớ tạm để giảm số lần gọi Google ===================== */
+const C = { meta: null, tabs: {}, cat: null };
+const isFresh = (e, ttl) => e && Date.now() - e.t < ttl;
 
-async function readAll(sheets, tab) {
-  const id = process.env.SHEET_ID;
-  const r = await sheets.spreadsheets.values.get({ spreadsheetId: id, range: `${qt(tab)}!A1:H` });
-  const vals = r.data.values || [];
-  if (!vals.length || vals[0][0] !== 'id') {
-    await sheets.spreadsheets.values.update({ spreadsheetId: id, range: `${qt(tab)}!A1:H1`, valueInputOption: 'RAW', requestBody: { values: [HEAD] } });
-    return [];
-  }
-  return vals.slice(1).map((v, i) => toRow(v, i + 2)).filter(r => r.id);
+async function getTitles(sheets, force) {
+  if (!force && isFresh(C.meta, 60000)) return C.meta.v;
+  const m = await sheets.spreadsheets.get({ spreadsheetId: SID(), fields: 'sheets.properties.title' });
+  const v = m.data.sheets.map(s => s.properties.title);
+  C.meta = { t: Date.now(), v }; return v;
 }
+async function ensureTab(sheets, name, head) {
+  const titles = await getTitles(sheets);
+  if (titles.includes(name)) return;
+  try { await sheets.spreadsheets.batchUpdate({ spreadsheetId: SID(), requestBody: { requests: [{ addSheet: { properties: { title: name } } }] } }); }
+  catch (e) { if (!/already exists/i.test(e.message || '')) throw e; }
+  await sheets.spreadsheets.values.update({ spreadsheetId: SID(), range: `${qt(name)}!A1:${String.fromCharCode(64 + head.length)}1`, valueInputOption: 'RAW', requestBody: { values: [head] } });
+  await getTitles(sheets, true);
+}
+const toRow = (v, n) => ({ id: v[0], date: v[1], time: v[2], type: v[3], item: v[4], qty: parseFloat(v[5]) || 0, partner: v[6] || '', note: v[7] || '', user: v[8] || '', _n: n });
+
+async function readTab(sheets, tab, force) {
+  const e = C.tabs[tab];
+  if (!force && isFresh(e, 8000)) return e.v;
+  const r = await sheets.spreadsheets.values.get({ spreadsheetId: SID(), range: `${qt(tab)}!A1:I` });
+  const vals = r.data.values || [];
+  let v = [];
+  if (!vals.length || vals[0][0] !== 'id') {
+    await sheets.spreadsheets.values.update({ spreadsheetId: SID(), range: `${qt(tab)}!A1:I1`, valueInputOption: 'RAW', requestBody: { values: [HEAD] } });
+  } else {
+    if (vals[0][8] !== 'user') await sheets.spreadsheets.values.update({ spreadsheetId: SID(), range: `${qt(tab)}!A1:I1`, valueInputOption: 'RAW', requestBody: { values: [HEAD] } });
+    v = vals.slice(1).map((x, i) => toRow(x, i + 2)).filter(x => x.id);
+  }
+  C.tabs[tab] = { t: Date.now(), v }; return v;
+}
+async function readCat(sheets, force) {
+  if (!force && isFresh(C.cat, 30000)) return C.cat.v;
+  await ensureTab(sheets, CAT_TAB, CAT_HEAD);
+  const r = await sheets.spreadsheets.values.get({ spreadsheetId: SID(), range: `${qt(CAT_TAB)}!A1:C` });
+  const v = (r.data.values || []).slice(1).map((x, i) => ({ code: String(x[0] || '').trim(), name: x[1] || '', min: parseFloat(x[2]) || 0, _n: i + 2 })).filter(c => c.code);
+  C.cat = { t: Date.now(), v }; return v;
+}
+async function log(sheets, dept, user, action, detail) {
+  try {
+    await ensureTab(sheets, LOG_TAB, LOG_HEAD);
+    await sheets.spreadsheets.values.append({ spreadsheetId: SID(), range: `${qt(LOG_TAB)}!A:E`, valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS', requestBody: { values: [[vnNow().stamp, dept || '', user, action, String(detail).slice(0, 500)]] } });
+  } catch (e) { /* nhật ký lỗi không làm hỏng thao tác chính */ }
+}
+
+/* ===================== Nghiệp vụ ===================== */
+const fmtRow = r => `${r.type === 'in' ? 'Nhập' : 'Xuất'} ${r.item} x${r.qty}${r.partner ? ' | KH: ' + r.partner : ''}${r.note ? ' | ' + r.note : ''}`;
 
 function clean(b) {
   const type = b.type === 'out' ? 'out' : 'in';
   const item = String(b.item || '').trim().slice(0, 100);
   const qty = Number(b.qty);
-  if (!item || !(qty >= 0)) throw bad('Thiếu mã hàng hoặc số lượng');
+  if (!norm(item)) throw bad('Thiếu mã hàng hợp lệ');
+  if (!(qty >= 0)) throw bad('Số lượng không hợp lệ');
   return { type, item, qty, partner: String(b.partner || '').slice(0, 200), note: String(b.note || '').slice(0, 500) };
 }
+function canonical(item, rows, cat) {
+  const k = norm(item);
+  const ce = cat.find(c => norm(c.code) === k);
+  if (ce) return ce.code;
+  if (flag('STRICT_CATALOG') && cat.length) throw bad(`Mã "${item}" chưa có trong danh mục mã hàng`);
+  const used = rows.find(r => norm(r.item) === k);
+  return used ? used.item : item;
+}
+function checkNegative(rows, oldRow, rec) {
+  if (!flag('BLOCK_NEGATIVE')) return;
+  const keys = new Set(); if (oldRow) keys.add(norm(oldRow.item)); if (rec) keys.add(norm(rec.item));
+  keys.forEach(k => {
+    const bal = rows.reduce((a, r) => (norm(r.item) === k ? a + signed(r) : a), 0);
+    let after = bal;
+    if (oldRow && norm(oldRow.item) === k) after -= signed(oldRow);
+    if (rec && norm(rec.item) === k) after += signed(rec);
+    if (after < 0 && after < bal) throw bad(`Không đủ tồn: sau thao tác này mã sẽ còn ${after} (tồn hiện tại ${bal})`);
+  });
+}
+// Gộp lịch sử trước ngày "from" thành vài dòng tồn đầu kỳ để trang không phải tải toàn bộ dữ liệu
+function windowRows(rows, from) {
+  const win = [], agg = {};
+  rows.forEach(r => {
+    if (!from || r.date >= from) { win.push(r); return; }
+    const k = norm(r.item), a = agg[k] || (agg[k] = { item: r.item, partner: r.partner, note: r.note, in: 0, out: 0 });
+    if (r.type === 'in') a.in += r.qty; else a.out += r.qty;
+  });
+  const open = [];
+  Object.keys(agg).forEach(k => {
+    const a = agg[k];
+    ['in', 'out'].forEach(t => { if (a[t]) open.push({ id: 'open-' + t + '-' + k, date: '0000-00-00', time: '', type: t, item: a.item, qty: a[t], partner: a.partner, note: a.note, user: '' }); });
+  });
+  return open.concat(win);
+}
+const pub = ({ _n, ...r }) => r;
 
+/* ===================== Xử lý yêu cầu ===================== */
 module.exports = async (req, res) => {
   try {
+    const ip = String((req.headers['x-forwarded-for'] || '')).split(',')[0].trim() || 'ip';
+    if (tooMany(ip)) return res.status(429).json({ error: 'Nhập sai quá nhiều lần, thử lại sau 10 phút' });
     const who = identify(req.headers['x-password']);
-    if (!who) return res.status(401).json({ error: 'Sai mật khẩu' });
+    if (!who) { noteFail(ip); return res.status(401).json({ error: 'Sai mật khẩu' }); }
+
     const missing = ['SHEET_ID', 'GOOGLE_CLIENT_EMAIL', 'GOOGLE_PRIVATE_KEY'].filter(k => !(process.env[k] || '').trim());
     if (missing.length) return res.status(500).json({ error: 'Vercel chưa nhận được biến: ' + missing.join(', ') + '. Kiểm tra tên biến, tick Production và Redeploy.' });
     if (!/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(process.env.GOOGLE_PRIVATE_KEY)) return res.status(500).json({ error: 'GOOGLE_PRIVATE_KEY không đúng định dạng: thiếu dòng -----BEGIN PRIVATE KEY-----' });
 
-    const sheets = sheetsClient();
-    const spreadsheetId = process.env.SHEET_ID;
-    const body = req.method === 'GET' ? {} : (typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {}));
+    let user = ''; try { user = decodeURIComponent(req.headers['x-user'] || ''); } catch (e) {}
+    user = user.trim().slice(0, 40) || (who.role === 'admin' ? 'Quản lý' : who.dept);
 
-    // Mỗi tab trong Sheet là một bộ phận (tab bắt đầu bằng _ bị ẩn khỏi danh sách)
-    const meta = await sheets.spreadsheets.get({ spreadsheetId, fields: 'sheets.properties.title' });
-    const allTitles = meta.data.sheets.map(s => s.properties.title);
-    const depts = allTitles.filter(t => !t.startsWith('_'));
-    const adminEdit = ['1', 'true', 'yes'].includes(String(process.env.ADMIN_CAN_EDIT || '').toLowerCase());
+    const sheets = sheetsClient();
+    const body = req.method === 'GET' ? {} : (typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {}));
+    const q = req.query || {};
+    const force = req.method !== 'GET' || q.fresh === '1';
+
+    const titles = await getTitles(sheets, force && req.method === 'POST' && body.action === 'addDept');
+    const depts = titles.filter(t => !t.startsWith('_'));
+    const adminEdit = flag('ADMIN_CAN_EDIT');
     const visible = who.role === 'admin' ? depts : depts.filter(t => t === who.dept);
     const canWrite = who.role === 'dept' || adminEdit;
 
-    if (req.method === 'POST' && body.action === 'addDept') {
-      if (who.role !== 'admin') throw bad('Chỉ quản lý mới thêm được bộ phận', 403);
-      const name = String(body.name || '').trim();
-      if (!name || name.length > 30 || /[\\/?*\[\]:'"!=;]/.test(name) || name.startsWith('_')) throw bad('Tên bộ phận không hợp lệ (tối đa 30 ký tự, không dùng \\ / ? * [ ] : \' " !)');
-      if (allTitles.some(t => t.toLowerCase() === name.toLowerCase())) throw bad('Bộ phận này đã có');
-      await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests: [{ addSheet: { properties: { title: name } } }] } });
-      await readAll(sheets, name); // tạo dòng tiêu đề
-      return res.status(200).json({ ok: true, name });
+    /* ---- Nhật ký (chỉ quản lý) ---- */
+    if (req.method === 'GET' && q.view === 'log') {
+      if (who.role !== 'admin') throw bad('Chỉ quản lý xem được nhật ký', 403);
+      await ensureTab(sheets, LOG_TAB, LOG_HEAD);
+      const r = await sheets.spreadsheets.values.get({ spreadsheetId: SID(), range: `${qt(LOG_TAB)}!A1:E` });
+      const rows = (r.data.values || []).slice(1).filter(x => x[0]).map(x => ({ time: x[0], dept: x[1] || '', user: x[2] || '', action: x[3] || '', detail: x[4] || '' }));
+      return res.status(200).json({ log: rows.slice(-300).reverse() });
     }
 
-    const want = String((req.method === 'GET' ? (req.query && req.query.dept) : body.dept) || '').trim();
+    /* ---- Thao tác quản lý: bộ phận, danh mục ---- */
+    if (req.method === 'POST' && ['addDept', 'saveCode', 'deleteCode'].includes(body.action)) {
+      if (who.role !== 'admin') throw bad('Chỉ quản lý mới làm được thao tác này', 403);
+      if (body.action === 'addDept') {
+        const name = String(body.name || '').trim();
+        if (!name || name.length > 30 || /[\\/?*\[\]:'"!=;]/.test(name) || name.startsWith('_')) throw bad('Tên bộ phận không hợp lệ (tối đa 30 ký tự, không dùng \\ / ? * [ ] : \' " ! = ;)');
+        if (titles.some(t => t.toLowerCase() === name.toLowerCase())) throw bad('Bộ phận này đã có');
+        await sheets.spreadsheets.batchUpdate({ spreadsheetId: SID(), requestBody: { requests: [{ addSheet: { properties: { title: name } } }] } });
+        C.meta = null; await readTab(sheets, name, true);
+        await log(sheets, name, user, 'Thêm bộ phận', name);
+        return res.status(200).json({ ok: true, name });
+      }
+      const code = String(body.code || '').trim().slice(0, 40);
+      if (!norm(code)) throw bad('Mã hàng không hợp lệ');
+      const cat = await readCat(sheets, true), ex = cat.find(c => norm(c.code) === norm(code));
+      if (body.action === 'saveCode') {
+        const name = String(body.name || '').trim().slice(0, 100), min = Math.max(0, Number(body.min) || 0);
+        if (ex) await sheets.spreadsheets.values.update({ spreadsheetId: SID(), range: `${qt(CAT_TAB)}!A${ex._n}:C${ex._n}`, valueInputOption: 'RAW', requestBody: { values: [[ex.code, name, min]] } });
+        else await sheets.spreadsheets.values.append({ spreadsheetId: SID(), range: `${qt(CAT_TAB)}!A:C`, valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS', requestBody: { values: [[code, name, min]] } });
+        C.cat = null;
+        await log(sheets, '', user, ex ? 'Sửa mã hàng' : 'Thêm mã hàng', `${ex ? ex.code : code} | ${name} | tối thiểu ${min}`);
+        return res.status(200).json({ ok: true });
+      }
+      if (!ex) throw bad('Không tìm thấy mã trong danh mục', 404);
+      await sheets.spreadsheets.values.clear({ spreadsheetId: SID(), range: `${qt(CAT_TAB)}!A${ex._n}:C${ex._n}` });
+      C.cat = null;
+      await log(sheets, '', user, 'Xoá mã hàng', ex.code);
+      return res.status(200).json({ ok: true });
+    }
+
+    /* ---- Chọn bộ phận ---- */
+    const want = String((req.method === 'GET' ? q.dept : body.dept) || '').trim();
     if (req.method !== 'GET' && !canWrite) throw bad('Tài khoản quản lý chỉ được xem', 403);
     const target = who.role === 'dept' ? who.dept : want;
     if (req.method !== 'GET' && !visible.includes(target)) throw bad('Bộ phận không tồn tại');
     const tab = visible.includes(target) ? target : visible[0];
     if (!tab) throw bad('Chưa có tab nào trong Sheet trùng tên bộ phận của bạn', 403);
 
-    const rows = await readAll(sheets, tab);
+    const all = await readTab(sheets, tab, force);
+    const cat = await readCat(sheets, force);
     const { date, time } = vnNow();
 
     if (req.method === 'GET') {
-      return res.status(200).json({ today: date, role: who.role, canWrite, depts: visible, dept: tab, rows: rows.map(({ _n, ...r }) => r) });
+      const from = /^\d{4}-\d{2}-\d{2}$/.test(q.from || '') ? q.from : '';
+      return res.status(200).json({
+        today: date, role: who.role, canWrite, depts: visible, dept: tab, from,
+        strict: flag('STRICT_CATALOG'), blockNegative: flag('BLOCK_NEGATIVE'),
+        catalog: cat.map(c => ({ code: c.code, name: c.name, min: c.min })),
+        rows: windowRows(all, from).map(pub),
+      });
     }
 
     if (req.method === 'POST') {
-      const c = clean(body);
+      const c = clean(body); c.item = canonical(c.item, all, cat);
+      checkNegative(all, null, c);
       const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
       await sheets.spreadsheets.values.append({
-        spreadsheetId, range: `${qt(tab)}!A:H`, valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS',
-        requestBody: { values: [[id, date, time, c.type, c.item, c.qty, c.partner, c.note]] },
+        spreadsheetId: SID(), range: `${qt(tab)}!A:I`, valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS',
+        requestBody: { values: [[id, date, time, c.type, c.item, c.qty, c.partner, c.note, user]] },
       });
+      C.tabs[tab] = null;
+      await log(sheets, tab, user, 'Thêm dòng', fmtRow(c));
       return res.status(200).json({ ok: true, id });
     }
 
-    const row = rows.find(r => r.id === body.id);
+    const row = all.find(r => r.id === body.id);
     if (!row) return res.status(404).json({ error: 'Không tìm thấy dòng' });
     if (row.date !== date) return res.status(403).json({ error: 'Ngày này đã khoá, không sửa được' });
 
     if (req.method === 'PUT') {
-      const c = clean(body);
+      const c = clean(body); c.item = canonical(c.item, all, cat);
+      checkNegative(all, row, c);
       await sheets.spreadsheets.values.update({
-        spreadsheetId, range: `${qt(tab)}!A${row._n}:H${row._n}`, valueInputOption: 'RAW',
-        requestBody: { values: [[row.id, row.date, row.time, c.type, c.item, c.qty, c.partner, c.note]] },
+        spreadsheetId: SID(), range: `${qt(tab)}!A${row._n}:I${row._n}`, valueInputOption: 'RAW',
+        requestBody: { values: [[row.id, row.date, row.time, c.type, c.item, c.qty, c.partner, c.note, row.user]] },
       });
+      C.tabs[tab] = null;
+      await log(sheets, tab, user, 'Sửa dòng', `${fmtRow(row)}  =>  ${fmtRow(c)}`);
       return res.status(200).json({ ok: true });
     }
 
     if (req.method === 'DELETE') {
-      await sheets.spreadsheets.values.clear({ spreadsheetId, range: `${qt(tab)}!A${row._n}:H${row._n}` });
+      checkNegative(all, row, null);
+      await sheets.spreadsheets.values.clear({ spreadsheetId: SID(), range: `${qt(tab)}!A${row._n}:I${row._n}` });
+      C.tabs[tab] = null;
+      await log(sheets, tab, user, 'Xoá dòng', fmtRow(row));
       return res.status(200).json({ ok: true });
     }
 
@@ -150,6 +281,7 @@ module.exports = async (req, res) => {
     const hint = /permission/i.test(msg)
       ? ' | Email máy chủ đang dùng: ' + (process.env.GOOGLE_CLIENT_EMAIL || '').trim() + ' | SHEET_ID bắt đầu bằng: ' + (process.env.SHEET_ID || '').trim().slice(0, 8) + '... Hãy chia sẻ Editor đúng email này cho đúng Sheet.'
       : '';
-    return res.status(e.status || 500).json({ error: e.status ? e.message : 'Lỗi kết nối Google Sheets: ' + msg + hint });
+    const quota = /quota|rate limit|429/i.test(msg) ? ' (Google đang giới hạn số lần đọc, thử lại sau ít giây)' : '';
+    return res.status(e.status || 500).json({ error: e.status ? e.message : 'Lỗi kết nối Google Sheets: ' + msg + quota + hint });
   }
 };
