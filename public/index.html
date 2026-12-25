@@ -47,13 +47,13 @@ tfoot td{font-weight:700}
 <body>
 <main>
 <h1>📦 Sổ nhập xuất hàng</h1>
-<div class="card row"><b>Bộ phận:</b><select id="dept"><option>Đang tải…</option></select><button id="addDept">+ Thêm bộ phận</button><span class="mut">Mỗi bộ phận ghi vào một tab riêng trong Google Sheet.</span></div>
+<div class="card row"><b>Bộ phận:</b><select id="dept"><option>Đang tải…</option></select><button id="addDept">+ Thêm bộ phận</button><span class="mut" id="deptNote"></span></div>
 <div class="row tabs" style="margin-bottom:12px">
   <button id="tDay" class="on">Theo ngày</button>
   <button id="tMonth">Theo tháng</button>
   <button id="tStock">Hàng tồn</button>
   <span class="grow"></span>
-  <span id="status" class="mut"></span>
+  <span id="status" class="mut"></span><button id="logout" class="sm">Thoát</button>
 </div>
 
 <section id="vDay">
@@ -79,7 +79,7 @@ tfoot td{font-weight:700}
     <div class="row" style="margin-top:10px">
       <button id="add" class="pri">Thêm dòng</button>
       <button id="cancel" class="hide">Huỷ sửa</button>
-      <span id="err" class="out"></span>
+      <span id="err" class="out"></span><span id="hint" class="mut"></span>
     </div>
   </div>
 
@@ -87,13 +87,14 @@ tfoot td{font-weight:700}
     <div class="stat"><span class="mut">Đã nhập</span><b class="in" id="sIn">0</b><span class="mut" id="cIn"></span></div>
     <div class="stat"><span class="mut">Đã xuất</span><b class="out" id="sOut">0</b><span class="mut" id="cOut"></span></div>
     <div class="stat"><span class="mut">Chênh lệch (nhập − xuất)</span><b id="sNet">0</b></div>
-    <div class="stat"><span class="mut">Hàng tồn tại xưởng (tất cả mã)</span><b id="sStock">0</b><span class="mut" id="cStock"></span></div>
+    <div class="stat"><span class="mut">Tồn đầu ngày (tất cả mã)</span><b id="sOpen">0</b></div>
+    <div class="stat"><span class="mut">Tồn tại xưởng cuối ngày</span><b id="sStock">0</b><span class="mut" id="cStock"></span></div>
   </div>
 
   <div class="card wrap">
     <b>Nhập, xuất, tồn theo từng mã hàng (trong ngày)</b>
     <table>
-      <thead><tr><th>Mã hàng</th><th class="n">Nhập trong ngày</th><th class="n">Xuất trong ngày</th><th class="n">Tồn cuối ngày</th></tr></thead>
+      <thead><tr><th>Mã hàng</th><th class="n">Tồn đầu ngày</th><th class="n">Nhập trong ngày</th><th class="n">Xuất trong ngày</th><th class="n">Tồn cuối ngày</th></tr></thead>
       <tbody id="dCodes"></tbody>
     </table>
   </div>
@@ -120,14 +121,14 @@ tfoot td{font-weight:700}
   </div>
   <div class="card wrap">
     <table>
-      <thead><tr><th>Ngày</th><th class="n">Số dòng nhập</th><th class="n">SL nhập</th><th class="n">Số dòng xuất</th><th class="n">SL xuất</th><th>Trạng thái</th></tr></thead>
+      <thead><tr><th>Ngày</th><th class="n">Số dòng nhập</th><th class="n">SL nhập</th><th class="n">Số dòng xuất</th><th class="n">SL xuất</th><th class="n">Tồn cuối ngày</th><th>Trạng thái</th></tr></thead>
       <tbody id="mRows"></tbody>
     </table>
   </div>
   <div class="card wrap">
     <b>Nhập, xuất, tồn theo từng mã hàng (trong tháng)</b>
     <table>
-      <thead><tr><th>Mã hàng</th><th class="n">Nhập trong tháng</th><th class="n">Xuất trong tháng</th><th class="n">Tồn cuối tháng</th></tr></thead>
+      <thead><tr><th>Mã hàng</th><th class="n">Tồn đầu tháng</th><th class="n">Nhập trong tháng</th><th class="n">Xuất trong tháng</th><th class="n">Tồn cuối tháng</th></tr></thead>
       <tbody id="mCodes"></tbody>
     </table>
   </div>
@@ -157,7 +158,7 @@ tfoot td{font-weight:700}
 </main>
 <div id="login" class="hide" style="position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:50">
   <div class="card" style="width:min(340px,90vw);margin:0">
-    <b>Nhập mật khẩu để vào sổ</b>
+    <b>Nhập mật khẩu của bộ phận (hoặc của quản lý)</b>
     <div class="row" style="margin-top:10px"><input id="pw" type="password" class="grow" placeholder="Mật khẩu"><button id="go" class="pri">Vào</button></div>
   </div>
 </div>
@@ -171,7 +172,7 @@ const todayStr = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/
 const vn = s => s.split('-').reverse().join('/');
 const fmt = n => (Math.round(n * 1000) / 1000).toLocaleString('vi-VN');
 let data = {}, sel = todayStr(), ym = sel.slice(0, 7), mode = 'day', editId = null;
-let dept = '', depts = [];
+let dept = '', depts = [], role = '', canWrite = true;
 try { dept = localStorage.getItem('nx-dept') || ''; } catch (e) {}
 let pw = '';
 try { pw = localStorage.getItem('nx-pw') || ''; } catch (e) {}
@@ -179,7 +180,7 @@ try { pw = localStorage.getItem('nx-pw') || ''; } catch (e) {}
 const rowsOf = d => data[d] || [];
 const sum = (rows, t) => rows.filter(r => r.type === t).reduce((a, r) => a + (+r.qty || 0), 0);
 const cnt = (rows, t) => rows.filter(r => r.type === t).length;
-const canEdit = d => d === todayStr();
+const canEdit = d => canWrite && d === todayStr();
 
 /* ---------- lưu trữ (Google Sheets qua /api/rows) ---------- */
 async function api(method, body) {
@@ -194,14 +195,16 @@ const slug = () => (dept || 'bo-phan').normalize('NFD').replace(/[\u0300-\u036f]
 function fillDepts() {
   const sel2 = $('dept'); sel2.textContent = '';
   depts.forEach(n => { const o = document.createElement('option'); o.value = n; o.textContent = n; sel2.appendChild(o); });
-  sel2.value = dept;
+  sel2.value = dept; sel2.disabled = depts.length <= 1;
+  $('addDept').classList.toggle('hide', role !== 'admin');
+  $('deptNote').textContent = role === 'admin' ? (canWrite ? 'Quản lý: xem và ghi mọi bộ phận.' : 'Quản lý: xem tất cả bộ phận (chỉ xem).') : 'Bạn chỉ thấy bộ phận của mình.';
 }
 async function refresh() {
   const asked = dept;
   try {
     const j = await api('GET');
     if (asked !== dept) return;
-    depts = j.depts; dept = j.dept; try { localStorage.setItem('nx-dept', dept); } catch (e) {}
+    depts = j.depts; dept = j.dept; role = j.role; canWrite = j.canWrite; try { localStorage.setItem('nx-dept', dept); } catch (e) {}
     fillDepts(); data = {};
     j.rows.forEach(r => (data[r.date] = data[r.date] || []).push(r));
     $('status').textContent = 'Đã đồng bộ ' + new Date().toLocaleTimeString('vi-VN');
@@ -219,6 +222,7 @@ $('go').onclick = async () => {
   pw = $('pw').value; try { localStorage.setItem('nx-pw', pw); } catch (e) {}
   $('login').classList.add('hide'); $('status').textContent = 'Đang tải…'; await refresh();
 };
+$('logout').onclick = () => { pw = ''; dept = ''; data = {}; try { localStorage.removeItem('nx-pw'); localStorage.removeItem('nx-dept'); } catch (e) {} $('pw').value = ''; render(); showLogin(); };
 $('pw').onkeydown = e => { if (e.key === 'Enter') $('go').click(); };
 function init() { render(); refresh(); setInterval(() => { if (!document.hidden) refresh(); }, 30000); }
 
@@ -235,14 +239,16 @@ function renderDay() {
   const rows = rowsOf(sel), open = canEdit(sel);
   $('date').value = sel;
   const b = $('badge');
-  b.textContent = open ? '🔓 Đang mở' : (sel > todayStr() ? '⏳ Chưa tới ngày' : '🔒 Đã khoá');
+  b.textContent = !canWrite ? '👁 Chỉ xem' : open ? '🔓 Đang mở' : (sel > todayStr() ? '⏳ Chưa tới ngày' : '🔒 Đã khoá');
   b.className = 'badge ' + (open ? 'b-open' : 'b-lock');
   $('formCard').classList.toggle('hide', !open);
   $('sIn').textContent = fmt(sum(rows, 'in')); $('sOut').textContent = fmt(sum(rows, 'out'));
   $('cIn').textContent = cnt(rows, 'in') + ' dòng'; $('cOut').textContent = cnt(rows, 'out') + ' dòng';
   const net = sum(rows, 'in') - sum(rows, 'out'); $('sNet').textContent = fmt(net);
-  const sl = stockList(); $('sStock').textContent = fmt(sl.reduce((a, s) => a + s.in - s.out, 0)); $('cStock').textContent = sl.filter(s => s.in - s.out > 0).length + '/' + sl.length + ' mã còn hàng';
-  renderCodes('dCodes', codeSummary(sel, sel));
+  const cs = codeSummary(sel, sel);
+  $('sOpen').textContent = fmt(cs.reduce((a, x) => a + x.t0, 0)); $('sStock').textContent = fmt(cs.reduce((a, x) => a + x.tin - x.tout, 0));
+  $('cStock').textContent = cs.filter(x => x.tin - x.tout > 0).length + '/' + cs.length + ' mã còn hàng';
+  renderCodes('dCodes', cs);
   const tb = $('rows'); tb.textContent = '';
   rows.forEach((r, i) => {
     const tr = document.createElement('tr');
@@ -265,12 +271,12 @@ function daysOf(ymStr) {
 }
 function renderMonth() {
   $('month').value = ym;
-  const tb = $('mRows'); tb.textContent = ''; let ti = 0, to = 0;
+  const tb = $('mRows'); tb.textContent = ''; let ti = 0, to = 0, run = totalBefore(ym + '-01');
   daysOf(ym).forEach(d => {
-    const rows = rowsOf(d), a = sum(rows, 'in'), o = sum(rows, 'out'); ti += a; to += o;
+    const rows = rowsOf(d), a = sum(rows, 'in'), o = sum(rows, 'out'); ti += a; to += o; run += a - o;
     const tr = document.createElement('tr'); tr.className = 'click';
     tr.onclick = () => { sel = d; mode = 'day'; render(); };
-    cell(tr, vn(d)); cell(tr, cnt(rows, 'in'), 'n'); cell(tr, fmt(a), 'n'); cell(tr, cnt(rows, 'out'), 'n'); cell(tr, fmt(o), 'n');
+    cell(tr, vn(d)); cell(tr, cnt(rows, 'in'), 'n'); cell(tr, fmt(a), 'n'); cell(tr, cnt(rows, 'out'), 'n'); cell(tr, fmt(o), 'n'); cell(tr, d <= todayStr() ? fmt(run) : '', 'n ' + (run < 0 ? 'out' : ''));
     cell(tr, d === todayStr() ? '🔓 Hôm nay' : d > todayStr() ? '⏳ Chưa tới' : '🔒 Đã khoá');
     tb.appendChild(tr);
   });
@@ -300,7 +306,7 @@ function fillCodes() {
 function pick(s) {
   $('item').value = s.code;
   if (!editId) { $('partner').value = s.partner; $('note').value = s.note; }
-  $('sug').classList.add('hide'); $('qty').focus();
+  $('sug').classList.add('hide'); $('qty').focus(); updHint();
 }
 function showSug() {
   const f = $('item').value.trim().toLowerCase(), box = $('sug'); box.textContent = '';
@@ -319,6 +325,10 @@ $('item').onblur = () => {
   const s = stockMap()[$('item').value.trim().toLowerCase()];
   if (s) { $('item').value = s.code; if (!$('partner').value) $('partner').value = s.partner; if (!$('note').value) $('note').value = s.note; }
 };
+function totalBefore(day) {
+  return Object.keys(data).filter(d => d < day).reduce((a, d) => a + sum(rowsOf(d), 'in') - sum(rowsOf(d), 'out'), 0);
+}
+// Mọi mã hàng tính từ toàn bộ lịch sử đến ngày "to": tồn đầu kỳ, nhập/xuất trong kỳ, tồn cuối kỳ
 function codeSummary(from, to) {
   const m = {};
   Object.keys(data).sort().forEach(d => {
@@ -329,17 +339,30 @@ function codeSummary(from, to) {
       if (r.type === 'in') { s.tin += q; if (inP) s.pin += q; } else { s.tout += q; if (inP) s.pout += q; }
     });
   });
-  return Object.values(m).filter(s => s.pin || s.pout).sort((a, b) => a.code.localeCompare(b.code));
+  return Object.values(m).map(s => (s.t0 = (s.tin - s.pin) - (s.tout - s.pout), s))
+    .filter(s => s.pin || s.pout || s.tin - s.tout !== 0)
+    .sort((a, b) => a.code.localeCompare(b.code));
 }
 function renderCodes(id, list) {
   const tb = $(id); tb.textContent = '';
   list.forEach(s => {
     const tr = document.createElement('tr'), t = s.tin - s.tout;
-    cell(tr, s.code); cell(tr, fmt(s.pin), 'n in'); cell(tr, fmt(s.pout), 'n out'); cell(tr, fmt(t), 'n');
+    cell(tr, s.code); cell(tr, fmt(s.t0), 'n'); cell(tr, fmt(s.pin), 'n in'); cell(tr, fmt(s.pout), 'n out'); cell(tr, fmt(t), 'n' + (t < 0 ? ' out' : ''));
     tb.appendChild(tr);
   });
   if (!list.length) { const tr = document.createElement('tr'), td = cell(tr, 'Chưa có dữ liệu'); td.className = 'mut'; tb.appendChild(tr); }
 }
+function updHint() {
+  const h = $('hint'), code = $('item').value.trim(), s = stockMap()[code.toLowerCase()];
+  if (!code) { h.textContent = ''; return; }
+  if (!s) { h.textContent = 'Mã mới, chưa có tồn'; h.className = 'mut'; return; }
+  const t = s.in - s.out, q = parseFloat($('qty').value) || 0;
+  if ($('type').value === 'out' && !editId && q > t) { h.textContent = '⚠ Tồn hiện tại ' + fmt(t) + ', xuất ' + fmt(q) + ' sẽ làm tồn âm'; h.className = 'out'; }
+  else { h.textContent = 'Tồn hiện tại của mã: ' + fmt(t); h.className = 'mut'; }
+}
+['item', 'qty'].forEach(k => $(k).addEventListener('input', updHint));
+$('type').addEventListener('change', updHint);
+$('item').addEventListener('blur', () => setTimeout(updHint, 0));
 function renderStock() {
   const f = $('fStock').value.trim().toLowerCase(), list = stockList(), tb = $('stRows'); tb.textContent = '';
   let tot = 0, ok = 0;
@@ -356,7 +379,7 @@ $('fStock').oninput = renderStock;
 const stockAoa = () => [['Mã hàng', 'Khách hàng', 'Tổng nhập', 'Tổng xuất', 'Tồn kho', 'Tình trạng'], ...stockList().map(s => [s.code, s.partner, s.in, s.out, s.in - s.out, stState(s.in - s.out)])];
 
 /* ---------- thao tác (chỉ ngày hôm nay) ---------- */
-function clearForm() { ['item', 'qty', 'partner', 'note'].forEach(k => $(k).value = ''); editId = null; $('add').textContent = 'Thêm dòng'; $('cancel').classList.add('hide'); $('err').textContent = ''; }
+function clearForm() { ['item', 'qty', 'partner', 'note'].forEach(k => $(k).value = ''); editId = null; $('add').textContent = 'Thêm dòng'; $('cancel').classList.add('hide'); $('err').textContent = ''; $('hint').textContent = ''; }
 function startEdit(id) {
   if (!canEdit(sel)) return;
   const r = rowsOf(sel).find(x => x.id === id); if (!r) return;
@@ -400,18 +423,20 @@ $('xDay').onclick = () => {
   const rows = rowsOf(sel), aoa = [HEAD, ...rows.map((r, i) => line(r, i, sel)), [], ['', '', '', 'Tổng nhập', '', sum(rows, 'in')], ['', '', '', 'Tổng xuất', '', sum(rows, 'out')]];
   const ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = [6, 12, 8, 8, 28, 10, 10, 22, 26].map(w => ({ wch: w }));
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Ngày ' + sel.split('-').reverse().join('-').slice(0, 5));
+  const wc = XLSX.utils.aoa_to_sheet([['Mã hàng', 'Tồn đầu ngày', 'Nhập trong ngày', 'Xuất trong ngày', 'Tồn cuối ngày'], ...codeSummary(sel, sel).map(x => [x.code, x.t0, x.pin, x.pout, x.tin - x.tout])]); wc['!cols'] = [20, 14, 16, 16, 14].map(w => ({ wch: w }));
+  XLSX.utils.book_append_sheet(wb, wc, 'Tồn theo mã');
   save(wb, 'nhap-xuat-' + slug() + '-' + sel + '.xlsx');
 };
 $('xMonth').onclick = () => {
-  const days = daysOf(ym), sm = [['Ngày', 'Số dòng nhập', 'SL nhập', 'Số dòng xuất', 'SL xuất']];
-  let ti = 0, to = 0; const all = [HEAD];
-  days.forEach(d => { const r = rowsOf(d), a = sum(r, 'in'), o = sum(r, 'out'); ti += a; to += o; sm.push([vn(d), cnt(r, 'in'), a, cnt(r, 'out'), o]); r.forEach((x, i) => all.push(line(x, i, d))); });
+  const days = daysOf(ym), sm = [['Ngày', 'Số dòng nhập', 'SL nhập', 'Số dòng xuất', 'SL xuất', 'Tồn cuối ngày']];
+  let ti = 0, to = 0, run = totalBefore(ym + '-01'); const all = [HEAD];
+  days.forEach(d => { const r = rowsOf(d), a = sum(r, 'in'), o = sum(r, 'out'); ti += a; to += o; run += a - o; sm.push([vn(d), cnt(r, 'in'), a, cnt(r, 'out'), o, d <= todayStr() ? run : '']); r.forEach((x, i) => all.push(line(x, i, d))); });
   sm.push([], ['Tổng tháng', '', ti, '', to], ['Chênh lệch (nhập − xuất)', '', ti - to]);
   const w1 = XLSX.utils.aoa_to_sheet(sm); w1['!cols'] = [24, 14, 12, 14, 12].map(w => ({ wch: w }));
   const w2 = XLSX.utils.aoa_to_sheet(all); w2['!cols'] = [6, 12, 8, 8, 28, 10, 10, 22, 26].map(w => ({ wch: w }));
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, w1, 'Tổng hợp tháng'); XLSX.utils.book_append_sheet(wb, w2, 'Chi tiết');
   const w3 = XLSX.utils.aoa_to_sheet(stockAoa()); w3['!cols'] = [20, 22, 12, 12, 12, 18].map(w => ({ wch: w })); XLSX.utils.book_append_sheet(wb, w3, 'Hàng tồn');
-  const w4 = XLSX.utils.aoa_to_sheet([['Mã hàng', 'Nhập trong tháng', 'Xuất trong tháng', 'Tồn cuối tháng'], ...codeSummary(ym + '-01', ym + '-31').map(s => [s.code, s.pin, s.pout, s.tin - s.tout])]); w4['!cols'] = [20, 18, 18, 16].map(w => ({ wch: w })); XLSX.utils.book_append_sheet(wb, w4, 'Theo mã hàng');
+  const w4 = XLSX.utils.aoa_to_sheet([['Mã hàng', 'Tồn đầu tháng', 'Nhập trong tháng', 'Xuất trong tháng', 'Tồn cuối tháng'], ...codeSummary(ym + '-01', ym + '-31').map(s => [s.code, s.t0, s.pin, s.pout, s.tin - s.tout])]); w4['!cols'] = [20, 16, 18, 18, 16].map(w => ({ wch: w })); XLSX.utils.book_append_sheet(wb, w4, 'Theo mã hàng');
   save(wb, 'nhap-xuat-thang-' + slug() + '-' + ym + '.xlsx');
 };
 
