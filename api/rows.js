@@ -1,4 +1,24 @@
 const { google } = require('googleapis');
+const crypto = require('crypto');
+
+// --- Mật khẩu: mỗi bộ phận một mật khẩu, quản lý có một mật khẩu xem tất cả ---
+const same = (a, b) => { const h = x => crypto.createHash('sha256').update(String(x)).digest(); return crypto.timingSafeEqual(h(a), h(b)); };
+function deptPasswords() {
+  const m = {};
+  (process.env.DEPT_PASSWORDS || '').split(';').forEach(p => {
+    const i = p.indexOf('=');
+    if (i > 0) { const k = p.slice(0, i).trim(), v = p.slice(i + 1).trim(); if (k && v) m[k] = v; }
+  });
+  return m;
+}
+function identify(pw) {
+  pw = String(pw || '').trim(); if (!pw) return null;
+  const admin = (process.env.ADMIN_PASSWORD || process.env.APP_PASSWORD || '').trim();
+  if (admin && same(pw, admin)) return { role: 'admin' };
+  const m = deptPasswords();
+  for (const k of Object.keys(m)) if (same(pw, m[k])) return { role: 'dept', dept: k };
+  return null;
+}
 
 const HEAD = ['id', 'date', 'time', 'type', 'item', 'qty', 'partner', 'note'];
 
@@ -54,9 +74,8 @@ function clean(b) {
 
 module.exports = async (req, res) => {
   try {
-    if (!process.env.APP_PASSWORD || req.headers['x-password'] !== process.env.APP_PASSWORD) {
-      return res.status(401).json({ error: 'Sai mật khẩu' });
-    }
+    const who = identify(req.headers['x-password']);
+    if (!who) return res.status(401).json({ error: 'Sai mật khẩu' });
     const missing = ['SHEET_ID', 'GOOGLE_CLIENT_EMAIL', 'GOOGLE_PRIVATE_KEY'].filter(k => !(process.env[k] || '').trim());
     if (missing.length) return res.status(500).json({ error: 'Vercel chưa nhận được biến: ' + missing.join(', ') + '. Kiểm tra tên biến, tick Production và Redeploy.' });
     if (!/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(process.env.GOOGLE_PRIVATE_KEY)) return res.status(500).json({ error: 'GOOGLE_PRIVATE_KEY không đúng định dạng: thiếu dòng -----BEGIN PRIVATE KEY-----' });
@@ -69,10 +88,14 @@ module.exports = async (req, res) => {
     const meta = await sheets.spreadsheets.get({ spreadsheetId, fields: 'sheets.properties.title' });
     const allTitles = meta.data.sheets.map(s => s.properties.title);
     const depts = allTitles.filter(t => !t.startsWith('_'));
+    const adminEdit = ['1', 'true', 'yes'].includes(String(process.env.ADMIN_CAN_EDIT || '').toLowerCase());
+    const visible = who.role === 'admin' ? depts : depts.filter(t => t === who.dept);
+    const canWrite = who.role === 'dept' || adminEdit;
 
     if (req.method === 'POST' && body.action === 'addDept') {
+      if (who.role !== 'admin') throw bad('Chỉ quản lý mới thêm được bộ phận', 403);
       const name = String(body.name || '').trim();
-      if (!name || name.length > 30 || /[\\/?*\[\]:'"!]/.test(name) || name.startsWith('_')) throw bad('Tên bộ phận không hợp lệ (tối đa 30 ký tự, không dùng \\ / ? * [ ] : \' " !)');
+      if (!name || name.length > 30 || /[\\/?*\[\]:'"!=;]/.test(name) || name.startsWith('_')) throw bad('Tên bộ phận không hợp lệ (tối đa 30 ký tự, không dùng \\ / ? * [ ] : \' " !)');
       if (allTitles.some(t => t.toLowerCase() === name.toLowerCase())) throw bad('Bộ phận này đã có');
       await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests: [{ addSheet: { properties: { title: name } } }] } });
       await readAll(sheets, name); // tạo dòng tiêu đề
@@ -80,15 +103,17 @@ module.exports = async (req, res) => {
     }
 
     const want = String((req.method === 'GET' ? (req.query && req.query.dept) : body.dept) || '').trim();
-    if (req.method !== 'GET' && !depts.includes(want)) throw bad('Bộ phận không tồn tại');
-    const tab = depts.includes(want) ? want : depts[0];
-    if (!tab) throw bad('Sheet chưa có tab nào để làm bộ phận');
+    if (req.method !== 'GET' && !canWrite) throw bad('Tài khoản quản lý chỉ được xem', 403);
+    const target = who.role === 'dept' ? who.dept : want;
+    if (req.method !== 'GET' && !visible.includes(target)) throw bad('Bộ phận không tồn tại');
+    const tab = visible.includes(target) ? target : visible[0];
+    if (!tab) throw bad('Chưa có tab nào trong Sheet trùng tên bộ phận của bạn', 403);
 
     const rows = await readAll(sheets, tab);
     const { date, time } = vnNow();
 
     if (req.method === 'GET') {
-      return res.status(200).json({ today: date, depts, dept: tab, rows: rows.map(({ _n, ...r }) => r) });
+      return res.status(200).json({ today: date, role: who.role, canWrite, depts: visible, dept: tab, rows: rows.map(({ _n, ...r }) => r) });
     }
 
     if (req.method === 'POST') {

@@ -67,6 +67,7 @@ tfoot td{font-weight:700}
     <button id="xDay" class="pri">⬇ Xuất Excel ngày</button>
   </div>
 
+  <p id="roNote" class="card mut hide">Tài khoản này chỉ được xem. Muốn nhập liệu, hãy đăng nhập bằng mật khẩu của bộ phận (hoặc đặt biến ADMIN_CAN_EDIT=1 trên Vercel rồi Redeploy để quản lý cũng ghi được).</p>
   <div id="formCard" class="card">
     <div class="form">
       <select id="type"><option value="in">Nhập hàng</option><option value="out">Xuất hàng</option></select>
@@ -204,7 +205,7 @@ async function refresh() {
   try {
     const j = await api('GET');
     if (asked !== dept) return;
-    depts = j.depts; dept = j.dept; role = j.role; canWrite = j.canWrite; try { localStorage.setItem('nx-dept', dept); } catch (e) {}
+    depts = j.depts; dept = j.dept; role = j.role || 'dept'; canWrite = j.canWrite !== false; try { localStorage.setItem('nx-dept', dept); } catch (e) {}
     fillDepts(); data = {};
     j.rows.forEach(r => (data[r.date] = data[r.date] || []).push(r));
     $('status').textContent = 'Đã đồng bộ ' + new Date().toLocaleTimeString('vi-VN');
@@ -241,7 +242,7 @@ function renderDay() {
   const b = $('badge');
   b.textContent = !canWrite ? '👁 Chỉ xem' : open ? '🔓 Đang mở' : (sel > todayStr() ? '⏳ Chưa tới ngày' : '🔒 Đã khoá');
   b.className = 'badge ' + (open ? 'b-open' : 'b-lock');
-  $('formCard').classList.toggle('hide', !open);
+  $('formCard').classList.toggle('hide', !open); $('roNote').classList.toggle('hide', canWrite);
   $('sIn').textContent = fmt(sum(rows, 'in')); $('sOut').textContent = fmt(sum(rows, 'out'));
   $('cIn').textContent = cnt(rows, 'in') + ' dòng'; $('cOut').textContent = cnt(rows, 'out') + ' dòng';
   const net = sum(rows, 'in') - sum(rows, 'out'); $('sNet').textContent = fmt(net);
