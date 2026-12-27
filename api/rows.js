@@ -28,7 +28,7 @@ function noteFail(ip) { const f = fails[ip]; if (!f || Date.now() - f.t > 600000
 const HEAD = ['id', 'date', 'time', 'type', 'item', 'qty', 'partner', 'note', 'user'];
 const CAT_TAB = '_DanhMuc', CAT_HEAD = ['code', 'name', 'min'];
 const LOG_TAB = '_NhatKy', LOG_HEAD = ['time', 'dept', 'user', 'action', 'detail'];
-const ROS_TAB = '_NhanSu', ROS_HEAD = ['id', 'date', 'dept', 'name', 'note', 'user'];
+const ROS_TAB = '_NhanSu', ROS_HEAD = ['id', 'date', 'dept', 'name', 'note', 'user', 'ot'];
 const SID = () => process.env.SHEET_ID;
 const flag = n => ['1', 'true', 'yes'].includes(String(process.env[n] || '').toLowerCase());
 // Khoá so khớp mã hàng: bỏ hoa thường, dấu cách, gạch ngang (A-01, a 01 và A01 là cùng một mã)
@@ -101,8 +101,10 @@ async function readCat(sheets, force) {
 async function readRoster(sheets, force) {
   if (!force && isFresh(C.ros, 8000)) return C.ros.v;
   await ensureTab(sheets, ROS_TAB, ROS_HEAD);
-  const r = await sheets.spreadsheets.values.get({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A1:F` });
-  const v = (r.data.values || []).slice(1).map((x, i) => ({ id: x[0], date: x[1] || '', dept: x[2] || '', name: x[3] || '', note: x[4] || '', user: x[5] || '', _n: i + 2 })).filter(x => x.id);
+  const r = await sheets.spreadsheets.values.get({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A1:G` });
+  const vals = r.data.values || [];
+  if (vals.length && vals[0][6] !== 'ot') await sheets.spreadsheets.values.update({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A1:G1`, valueInputOption: 'RAW', requestBody: { values: [ROS_HEAD] } });
+  const v = vals.slice(1).map((x, i) => ({ id: x[0], date: x[1] || '', dept: x[2] || '', name: x[3] || '', note: x[4] || '', user: x[5] || '', ot: parseFloat(x[6]) || 0, _n: i + 2 })).filter(x => x.id);
   C.ros = { t: Date.now(), v }; return v;
 }
 async function log(sheets, dept, user, action, detail) {
@@ -172,6 +174,7 @@ async function handleRoster({ sheets, method, q, body, tab, user, date }) {
   const act = body.action;
   const nameOf = () => { const n = String(body.name || '').trim().replace(/\s+/g, ' ').slice(0, 60); if (!norm(n)) throw bad('Nhập tên người làm việc'); return n; };
   const note = String(body.note || '').trim().slice(0, 100);
+  const otN = Number(body.ot), ot = otN > 0 ? Math.min(24, Math.round(otN * 100) / 100) : 0;
   const newId = i => Date.now().toString(36) + Math.random().toString(36).slice(2, 5) + i;
   const dup = (name, exceptId) => mine.some(r => r.date === date && norm(r.name) === norm(name) && r.id !== exceptId);
   const own = () => {
@@ -183,20 +186,26 @@ async function handleRoster({ sheets, method, q, body, tab, user, date }) {
   if (act === 'rosterAdd') {
     const name = nameOf();
     if (dup(name)) throw bad('Người này đã được khai báo hôm nay');
-    await sheets.spreadsheets.values.append({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A:F`, valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS', requestBody: { values: [[newId(0), date, tab, name, note, user]] } });
-    C.ros = null; await log(sheets, tab, user, 'Nhân sự: thêm', name + (note ? ' | ' + note : ''));
+    await sheets.spreadsheets.values.append({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A:G`, valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS', requestBody: { values: [[newId(0), date, tab, name, note, user, ot]] } });
+    C.ros = null; await log(sheets, tab, user, 'Nhân sự: thêm', name + (note ? ' | ' + note : '') + (ot ? ' | tăng ca ' + ot + 'h' : ''));
     return { ok: true };
   }
   if (act === 'rosterEdit') {
     const row = own(), name = nameOf();
     if (dup(name, row.id)) throw bad('Người này đã được khai báo hôm nay');
-    await sheets.spreadsheets.values.update({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A${row._n}:F${row._n}`, valueInputOption: 'RAW', requestBody: { values: [[row.id, row.date, row.dept, name, note, row.user]] } });
-    C.ros = null; await log(sheets, tab, user, 'Nhân sự: sửa', `${row.name} => ${name}${note ? ' | ' + note : ''}`);
+    await sheets.spreadsheets.values.update({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A${row._n}:G${row._n}`, valueInputOption: 'RAW', requestBody: { values: [[row.id, row.date, row.dept, name, note, row.user, ot]] } });
+    C.ros = null; await log(sheets, tab, user, 'Nhân sự: sửa', `${row.name} => ${name}${note ? ' | ' + note : ''} | tăng ca ${row.ot || 0}h => ${ot}h`);
+    return { ok: true };
+  }
+  if (act === 'rosterOt') {
+    const row = own();
+    await sheets.spreadsheets.values.update({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!G${row._n}`, valueInputOption: 'RAW', requestBody: { values: [[ot]] } });
+    C.ros = null; await log(sheets, tab, user, 'Nhân sự: tăng ca', `${row.name}: ${row.ot || 0}h => ${ot}h`);
     return { ok: true };
   }
   if (act === 'rosterDelete') {
     const row = own();
-    await sheets.spreadsheets.values.clear({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A${row._n}:F${row._n}` });
+    await sheets.spreadsheets.values.clear({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A${row._n}:G${row._n}` });
     C.ros = null; await log(sheets, tab, user, 'Nhân sự: xoá', row.name);
     return { ok: true };
   }
@@ -206,7 +215,7 @@ async function handleRoster({ sheets, method, q, body, tab, user, date }) {
     if (!prev.length) throw bad('Chưa có ngày trước để chép');
     const from = prev[prev.length - 1], add = mine.filter(r => r.date === from && !todays.has(norm(r.name)));
     if (!add.length) throw bad('Danh sách ngày ' + from + ' đã có đủ trong hôm nay');
-    await sheets.spreadsheets.values.append({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A:F`, valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS', requestBody: { values: add.map((r, i) => [newId(i), date, tab, r.name, r.note, user]) } });
+    await sheets.spreadsheets.values.append({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A:G`, valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS', requestBody: { values: add.map((r, i) => [newId(i), date, tab, r.name, r.note, user, 0]) } });
     C.ros = null; await log(sheets, tab, user, 'Nhân sự: chép từ ' + from, add.map(r => r.name).join(', '));
     return { ok: true, copied: add.length, from };
   }
