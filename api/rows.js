@@ -28,6 +28,7 @@ function noteFail(ip) { const f = fails[ip]; if (!f || Date.now() - f.t > 600000
 const HEAD = ['id', 'date', 'time', 'type', 'item', 'qty', 'partner', 'note', 'user'];
 const CAT_TAB = '_DanhMuc', CAT_HEAD = ['code', 'name', 'min'];
 const LOG_TAB = '_NhatKy', LOG_HEAD = ['time', 'dept', 'user', 'action', 'detail'];
+const ROS_TAB = '_NhanSu', ROS_HEAD = ['id', 'date', 'dept', 'name', 'note', 'user'];
 const SID = () => process.env.SHEET_ID;
 const flag = n => ['1', 'true', 'yes'].includes(String(process.env[n] || '').toLowerCase());
 // Khoá so khớp mã hàng: bỏ hoa thường, dấu cách, gạch ngang (A-01, a 01 và A01 là cùng một mã)
@@ -57,7 +58,7 @@ function vnNow() {
 }
 
 /* ===================== Nhớ tạm để giảm số lần gọi Google ===================== */
-const C = { meta: null, tabs: {}, cat: null };
+const C = { meta: null, tabs: {}, cat: null, ros: null };
 const isFresh = (e, ttl) => e && Date.now() - e.t < ttl;
 
 async function getTitles(sheets, force) {
@@ -96,6 +97,13 @@ async function readCat(sheets, force) {
   const r = await sheets.spreadsheets.values.get({ spreadsheetId: SID(), range: `${qt(CAT_TAB)}!A1:C` });
   const v = (r.data.values || []).slice(1).map((x, i) => ({ code: String(x[0] || '').trim(), name: x[1] || '', min: parseFloat(x[2]) || 0, _n: i + 2 })).filter(c => c.code);
   C.cat = { t: Date.now(), v }; return v;
+}
+async function readRoster(sheets, force) {
+  if (!force && isFresh(C.ros, 8000)) return C.ros.v;
+  await ensureTab(sheets, ROS_TAB, ROS_HEAD);
+  const r = await sheets.spreadsheets.values.get({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A1:F` });
+  const v = (r.data.values || []).slice(1).map((x, i) => ({ id: x[0], date: x[1] || '', dept: x[2] || '', name: x[3] || '', note: x[4] || '', user: x[5] || '', _n: i + 2 })).filter(x => x.id);
+  C.ros = { t: Date.now(), v }; return v;
 }
 async function log(sheets, dept, user, action, detail) {
   try {
@@ -150,6 +158,60 @@ function windowRows(rows, from) {
   return open.concat(win);
 }
 const pub = ({ _n, ...r }) => r;
+
+/* ===================== Nhân sự làm việc theo ngày ===================== */
+async function handleRoster({ sheets, method, q, body, tab, user, date }) {
+  const force = method !== 'GET' || q.fresh === '1';
+  const all = await readRoster(sheets, force);
+  const mine = all.filter(r => r.dept === tab);
+  if (method === 'GET') {
+    const month = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : date.slice(0, 7);
+    const seen = {}; mine.forEach(r => { const k = norm(r.name); if (!seen[k]) seen[k] = r.name; });
+    return { today: date, dept: tab, month, rows: mine.filter(r => r.date.startsWith(month)).map(pub), names: Object.values(seen).sort((a, b) => a.localeCompare(b)) };
+  }
+  const act = body.action;
+  const nameOf = () => { const n = String(body.name || '').trim().replace(/\s+/g, ' ').slice(0, 60); if (!norm(n)) throw bad('Nhập tên người làm việc'); return n; };
+  const note = String(body.note || '').trim().slice(0, 100);
+  const newId = i => Date.now().toString(36) + Math.random().toString(36).slice(2, 5) + i;
+  const dup = (name, exceptId) => mine.some(r => r.date === date && norm(r.name) === norm(name) && r.id !== exceptId);
+  const own = () => {
+    const row = mine.find(r => r.id === body.id);
+    if (!row) throw bad('Không tìm thấy dòng', 404);
+    if (row.date !== date) throw bad('Ngày này đã khoá, không sửa được', 403);
+    return row;
+  };
+  if (act === 'rosterAdd') {
+    const name = nameOf();
+    if (dup(name)) throw bad('Người này đã được khai báo hôm nay');
+    await sheets.spreadsheets.values.append({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A:F`, valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS', requestBody: { values: [[newId(0), date, tab, name, note, user]] } });
+    C.ros = null; await log(sheets, tab, user, 'Nhân sự: thêm', name + (note ? ' | ' + note : ''));
+    return { ok: true };
+  }
+  if (act === 'rosterEdit') {
+    const row = own(), name = nameOf();
+    if (dup(name, row.id)) throw bad('Người này đã được khai báo hôm nay');
+    await sheets.spreadsheets.values.update({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A${row._n}:F${row._n}`, valueInputOption: 'RAW', requestBody: { values: [[row.id, row.date, row.dept, name, note, row.user]] } });
+    C.ros = null; await log(sheets, tab, user, 'Nhân sự: sửa', `${row.name} => ${name}${note ? ' | ' + note : ''}`);
+    return { ok: true };
+  }
+  if (act === 'rosterDelete') {
+    const row = own();
+    await sheets.spreadsheets.values.clear({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A${row._n}:F${row._n}` });
+    C.ros = null; await log(sheets, tab, user, 'Nhân sự: xoá', row.name);
+    return { ok: true };
+  }
+  if (act === 'rosterCopy') {
+    const todays = new Set(mine.filter(r => r.date === date).map(r => norm(r.name)));
+    const prev = [...new Set(mine.filter(r => r.date < date).map(r => r.date))].sort();
+    if (!prev.length) throw bad('Chưa có ngày trước để chép');
+    const from = prev[prev.length - 1], add = mine.filter(r => r.date === from && !todays.has(norm(r.name)));
+    if (!add.length) throw bad('Danh sách ngày ' + from + ' đã có đủ trong hôm nay');
+    await sheets.spreadsheets.values.append({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A:F`, valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS', requestBody: { values: add.map((r, i) => [newId(i), date, tab, r.name, r.note, user]) } });
+    C.ros = null; await log(sheets, tab, user, 'Nhân sự: chép từ ' + from, add.map(r => r.name).join(', '));
+    return { ok: true, copied: add.length, from };
+  }
+  throw bad('Thao tác không hợp lệ');
+}
 
 /* ===================== Xử lý yêu cầu ===================== */
 module.exports = async (req, res) => {
@@ -224,9 +286,13 @@ module.exports = async (req, res) => {
     const tab = visible.includes(target) ? target : visible[0];
     if (!tab) throw bad('Chưa có tab nào trong Sheet trùng tên bộ phận của bạn', 403);
 
+    const { date, time } = vnNow();
+    if ((req.method === 'GET' && q.view === 'roster') || String(body.action || '').startsWith('roster')) {
+      return res.status(200).json(await handleRoster({ sheets, method: req.method, q, body, tab, user, date }));
+    }
+
     const all = await readTab(sheets, tab, force);
     const cat = await readCat(sheets, force);
-    const { date, time } = vnNow();
 
     if (req.method === 'GET') {
       const from = /^\d{4}-\d{2}-\d{2}$/.test(q.from || '') ? q.from : '';

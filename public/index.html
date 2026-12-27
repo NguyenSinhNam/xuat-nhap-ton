@@ -41,7 +41,7 @@ tfoot td{font-weight:700}
 .mut{color:var(--mut);font-size:13px}
 .sw{position:relative}.sug{position:absolute;left:0;right:0;top:100%;z-index:20;background:var(--card);border:1px solid var(--bd);border-radius:8px;max-height:220px;overflow:auto;box-shadow:0 4px 12px rgba(0,0,0,.2)}
 .sug div{padding:9px 10px;cursor:pointer;display:flex;justify-content:space-between;gap:8px}.sug div:hover{background:var(--bg)}
-#lRows td{white-space:normal}#login.hide{display:none!important}.hide{display:none!important}
+#lRows td{white-space:normal}#grid th,#grid td{padding:6px 5px;text-align:center}#grid th:first-child,#grid td:first-child{text-align:left;position:sticky;left:0;background:var(--card)}#login.hide{display:none!important}.hide{display:none!important}
 </style>
 </head>
 <body>
@@ -52,6 +52,7 @@ tfoot td{font-weight:700}
   <button id="tDay" class="on">Theo ngày</button>
   <button id="tMonth">Theo tháng</button>
   <button id="tStock">Hàng tồn</button>
+  <button id="tStaff">Nhân sự</button>
   <button id="tCat">Danh mục mã</button>
   <button id="tLog" class="hide">Nhật ký</button>
   <span class="grow"></span>
@@ -159,6 +160,45 @@ tfoot td{font-weight:700}
   <p class="mut">Tồn = tổng nhập − tổng xuất của mã hàng đó, tính trên toàn bộ các ngày đã ghi.</p>
 </section>
 
+<section id="vStaff" class="hide">
+  <div class="card row">
+    <button id="sPrev">‹</button>
+    <input type="date" id="sDate">
+    <button id="sNext">›</button>
+    <button id="sToday">Hôm nay</button>
+    <span id="sBadge" class="badge"></span>
+    <span class="grow"></span>
+    <button id="xStaff" class="pri">⬇ Xuất Excel bảng công tháng</button>
+  </div>
+  <p id="sRo" class="card mut hide">Tài khoản này chỉ được xem. Muốn khai báo nhân sự, hãy đăng nhập bằng mật khẩu của bộ phận.</p>
+  <div id="staffForm" class="card">
+    <b>Khai báo người làm việc trong ngày</b>
+    <div id="chips" class="row" style="margin:8px 0"></div>
+    <div class="form">
+      <input id="sName" class="wide" placeholder="Họ tên">
+      <input id="sNote" class="wide" placeholder="Ca / ghi chú (không bắt buộc)">
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button id="sAdd" class="pri">Thêm người</button>
+      <button id="sCancel" class="hide">Huỷ sửa</button>
+      <button id="sCopy">Chép danh sách ngày làm việc trước</button>
+      <span id="sErr" class="out"></span>
+    </div>
+  </div>
+  <div class="card wrap">
+    <b id="sCount"></b>
+    <table>
+      <thead><tr><th>#</th><th>Họ tên</th><th>Ca / ghi chú</th><th>Người khai báo</th><th></th></tr></thead>
+      <tbody id="sRows"></tbody>
+    </table>
+  </div>
+  <div class="card wrap">
+    <b>Bảng công tháng <span id="sMonthLbl"></span></b>
+    <table id="grid"></table>
+  </div>
+  <p class="mut">Mỗi bộ phận khai báo người làm việc của riêng mình, chỉ thêm, sửa, xoá được trong đúng ngày hôm nay. Sang ngày mới, danh sách ngày cũ tự khoá.</p>
+</section>
+
 <section id="vCat" class="hide">
   <div class="card" id="catForm">
     <b>Thêm hoặc sửa mã hàng</b>
@@ -207,7 +247,7 @@ const todayStr = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/
 const vn = s => s.split('-').reverse().join('/');
 const fmt = n => (Math.round(n * 1000) / 1000).toLocaleString('vi-VN');
 let data = {}, sel = todayStr(), ym = sel.slice(0, 7), mode = 'day', editId = null;
-let dept = '', depts = [], role = '', canWrite = true, catalog = [], flags = {}, loadedFrom = '', logRows = [], delay = 60000, lastOk = 0, loading = false;
+let dept = '', depts = [], role = '', canWrite = true, catalog = [], flags = {}, staff = { rows: [], names: [], month: '', dept: '' }, editStaffId = null, loadingStaff = false, loadedFrom = '', logRows = [], delay = 60000, lastOk = 0, loading = false;
 try { dept = localStorage.getItem('nx-dept') || ''; } catch (e) {}
 let pw = '', userName = '';
 try { userName = localStorage.getItem('nx-user') || ''; } catch (e) {}
@@ -259,10 +299,10 @@ async function refresh(fresh) {
     if (e.status !== 401) delay = Math.min(delay * 2, 300000);
   } finally { loading = false; }
 }
-$('dept').onchange = e => { dept = e.target.value; try { localStorage.setItem('nx-dept', dept); } catch (x) {} data = {}; clearForm(); render(); refresh(); };
+$('dept').onchange = e => { dept = e.target.value; try { localStorage.setItem('nx-dept', dept); } catch (x) {} data = {}; staff = { rows: [], names: [], month: '', dept: '' }; clearForm(); render(); refresh(); };
 $('addDept').onclick = async () => {
   const name = (prompt('Tên bộ phận mới:') || '').trim(); if (!name) return;
-  try { const j = await api('POST', { action: 'addDept', name }); dept = j.name; data = {}; clearForm(); await refresh(true); }
+  try { const j = await api('POST', { action: 'addDept', name }); dept = j.name; data = {}; staff = { rows: [], names: [], month: '', dept: '' }; clearForm(); await refresh(true); }
   catch (e) { alert(e.message); }
 };
 function showLogin() { $('login').classList.remove('hide'); $('uname').value = userName; ($('uname').value ? $('pw') : $('uname')).focus(); }
@@ -272,10 +312,10 @@ $('go').onclick = async () => {
   userName = n; pw = $('pw').value; try { localStorage.setItem('nx-pw', pw); localStorage.setItem('nx-user', userName); } catch (e) {}
   $('login').classList.add('hide'); $('status').textContent = 'Đang tải…'; await refresh(true);
 };
-$('logout').onclick = () => { mode = 'day'; pw = ''; dept = ''; data = {}; try { localStorage.removeItem('nx-pw'); localStorage.removeItem('nx-dept'); } catch (e) {} $('pw').value = ''; render(); showLogin(); };
+$('logout').onclick = () => { mode = 'day'; pw = ''; dept = ''; data = {}; staff = { rows: [], names: [], month: '', dept: '' }; try { localStorage.removeItem('nx-pw'); localStorage.removeItem('nx-dept'); } catch (e) {} $('pw').value = ''; render(); showLogin(); };
 $('pw').onkeydown = e => { if (e.key === 'Enter') $('go').click(); };
 $('uname').onkeydown = e => { if (e.key === 'Enter') $('pw').focus(); };
-function loop() { setTimeout(async () => { if (!document.hidden && !loading && userName) await refresh(); loop(); }, delay); }
+function loop() { setTimeout(async () => { if (!document.hidden && !loading && userName) { await refresh(); if (mode === 'staff') await loadStaff(); } loop(); }, delay); }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && userName && !loading && Date.now() - lastOk > 20000) refresh(); });
 function init() { render(); if (userName) refresh(); else showLogin(); loop(); }
 
@@ -284,11 +324,12 @@ function cell(tr, text, cls) { const td = document.createElement('td'); td.textC
 function render() {
   if (mode === 'log' && role !== 'admin') mode = 'day';
   if (loadedFrom && winFrom() < loadedFrom && !loading) refresh();
-  const M = { day: 'Day', month: 'Month', stock: 'Stock', cat: 'Cat', log: 'Log' };
+  const M = { day: 'Day', month: 'Month', stock: 'Stock', staff: 'Staff', cat: 'Cat', log: 'Log' };
+  if (mode === 'staff' && staff.month !== sel.slice(0, 7) && !loadingStaff && userName) loadStaff();
   Object.keys(M).forEach(k => { $('t' + M[k]).classList.toggle('on', mode === k); $('v' + M[k]).classList.toggle('hide', mode !== k); });
   $('tLog').classList.toggle('hide', role !== 'admin');
   fillCodes();
-  ({ day: renderDay, month: renderMonth, stock: renderStock, cat: renderCat, log: renderLog })[mode]();
+  ({ day: renderDay, month: renderMonth, stock: renderStock, staff: renderStaff, cat: renderCat, log: renderLog })[mode]();
 }
 function renderDay() {
   const rows = rowsOf(sel), open = canEdit(sel);
@@ -450,6 +491,99 @@ function renderStock() {
 $('fStock').oninput = renderStock;
 const stockAoa = () => [['Mã hàng', 'Tên hàng', 'Tổng nhập', 'Tổng xuất', 'Tồn kho', 'Tồn tối thiểu', 'Tình trạng'], ...stockList().map(s => [s.code, s.name || '', s.in, s.out, s.in - s.out, s.min || '', stState(s.in - s.out, s.min)])];
 
+/* ---------- nhân sự làm việc theo ngày ---------- */
+async function loadStaff(fresh) {
+  const m = sel.slice(0, 7), asked = dept; loadingStaff = true;
+  try {
+    const j = await api('GET', null, '&view=roster&month=' + m + (fresh ? '&fresh=1' : ''));
+    if (asked !== dept) return;
+    staff = { rows: j.rows, names: j.names, month: j.month, dept: j.dept }; renderStaff();
+  } catch (e) { $('status').textContent = e.message; }
+  finally { loadingStaff = false; }
+}
+function staffGrid() {
+  const people = [], seen = {}, map = {};
+  staff.rows.forEach(r => {
+    const k = nk(r.name); if (!k) return;
+    if (!seen[k]) { seen[k] = 1; people.push({ k, name: r.name }); }
+    map[k + '|' + r.date] = r.note || '✓';
+  });
+  people.sort((a, b) => a.name.localeCompare(b.name));
+  return { people, map, days: daysOf(staff.month || sel.slice(0, 7)) };
+}
+function clearStaffForm() { $('sName').value = ''; $('sNote').value = ''; editStaffId = null; $('sAdd').textContent = 'Thêm người'; $('sCancel').classList.add('hide'); $('sErr').textContent = ''; }
+async function staffCall(body) {
+  $('sErr').textContent = '';
+  try { const j = await api('POST', body); await loadStaff(true); return j; } catch (e) { $('sErr').textContent = e.message; }
+}
+function renderStaff() {
+  const open = canEdit(sel), ready = staff.month === sel.slice(0, 7);
+  $('sDate').value = sel;
+  const b = $('sBadge');
+  b.textContent = !canWrite ? '👁 Chỉ xem' : open ? '🔓 Đang mở' : (sel > todayStr() ? '⏳ Chưa tới ngày' : '🔒 Đã khoá');
+  b.className = 'badge ' + (open ? 'b-open' : 'b-lock');
+  $('staffForm').classList.toggle('hide', !open); $('sRo').classList.toggle('hide', canWrite);
+  const day = ready ? staff.rows.filter(r => r.date === sel) : [], have = new Set(day.map(r => nk(r.name)));
+  const chips = $('chips'); chips.textContent = '';
+  if (open && ready) staff.names.filter(n => !have.has(nk(n))).slice(0, 40).forEach(n => {
+    const c = document.createElement('button'); c.className = 'sm'; c.textContent = '+ ' + n; c.onclick = () => staffCall({ action: 'rosterAdd', name: n, note: '' }); chips.appendChild(c);
+  });
+  $('sCount').textContent = ready ? 'Ngày ' + vn(sel) + ': ' + day.length + ' người làm việc' : 'Đang tải…';
+  const tb = $('sRows'); tb.textContent = '';
+  day.forEach((r, i) => {
+    const tr = document.createElement('tr'); cell(tr, i + 1); cell(tr, r.name); cell(tr, r.note || ''); cell(tr, r.user || '');
+    const td = cell(tr, '');
+    if (open) {
+      const e = document.createElement('button'); e.className = 'sm'; e.textContent = 'Sửa';
+      e.onclick = () => { editStaffId = r.id; $('sName').value = r.name; $('sNote').value = r.note || ''; $('sAdd').textContent = 'Lưu thay đổi'; $('sCancel').classList.remove('hide'); $('sName').focus(); };
+      const x = document.createElement('button'); x.className = 'sm'; x.textContent = 'Xoá'; x.style.marginLeft = '4px';
+      x.onclick = () => { if (confirm('Xoá ' + r.name + ' khỏi danh sách ngày này?')) staffCall({ action: 'rosterDelete', id: r.id }); };
+      td.append(e, x);
+    }
+    tb.appendChild(tr);
+  });
+  if (ready && !day.length) { const tr = document.createElement('tr'), td = cell(tr, 'Chưa khai báo ai trong ngày này'); td.className = 'mut'; tb.appendChild(tr); }
+  // bảng công tháng
+  const g = staffGrid(), gt = $('grid'); gt.textContent = '';
+  $('sMonthLbl').textContent = (staff.month || sel.slice(0, 7)).split('-').reverse().join('/');
+  const hr = document.createElement('tr'); const th0 = document.createElement('th'); th0.textContent = 'Họ tên'; hr.appendChild(th0);
+  g.days.forEach(d => { const th = document.createElement('th'); th.textContent = +d.slice(8); if (d === sel) th.style.color = 'var(--pri)'; hr.appendChild(th); });
+  const thT = document.createElement('th'); thT.textContent = 'Tổng'; hr.appendChild(thT); gt.appendChild(hr);
+  g.people.forEach(pp => {
+    const tr = document.createElement('tr'); cell(tr, pp.name); let n = 0;
+    g.days.forEach(d => { const v = g.map[pp.k + '|' + d], td = cell(tr, v ? '✓' : ''); if (v) { n++; td.className = 'in'; if (v !== '✓') td.title = v; } });
+    cell(tr, n); gt.appendChild(tr);
+  });
+  if (!g.people.length) { const tr = document.createElement('tr'), td = cell(tr, 'Chưa có dữ liệu trong tháng này'); td.className = 'mut'; gt.appendChild(tr); }
+}
+$('sAdd').onclick = async () => {
+  if (!canEdit(sel)) { $('sErr').textContent = 'Ngày này đã khoá.'; return; }
+  const name = $('sName').value.trim(); if (!name) { $('sErr').textContent = 'Nhập họ tên.'; return; }
+  const note = $('sNote').value.trim();
+  const j = await staffCall(editStaffId ? { action: 'rosterEdit', id: editStaffId, name, note } : { action: 'rosterAdd', name, note });
+  if (j) clearStaffForm();
+};
+$('sCancel').onclick = clearStaffForm;
+$('sName').onkeydown = e => { if (e.key === 'Enter') $('sAdd').click(); };
+$('sCopy').onclick = async () => {
+  if (!canEdit(sel)) return;
+  const j = await staffCall({ action: 'rosterCopy' });
+  if (j) $('status').textContent = 'Đã chép ' + j.copied + ' người từ ngày ' + vn(j.from);
+};
+const sShift = n => { const d = new Date(sel + 'T00:00:00'); d.setDate(d.getDate() + n); sel = iso(d); clearStaffForm(); render(); };
+$('sPrev').onclick = () => sShift(-1); $('sNext').onclick = () => sShift(1);
+$('sToday').onclick = () => { sel = todayStr(); clearStaffForm(); render(); };
+$('sDate').onchange = e => { if (e.target.value) { sel = e.target.value; clearStaffForm(); render(); } };
+$('xStaff').onclick = () => {
+  const g = staffGrid(), m = staff.month || sel.slice(0, 7);
+  const aoa = [['Họ tên', ...g.days.map(d => +d.slice(8)), 'Tổng ngày công'], ...g.people.map(pp => [pp.name, ...g.days.map(d => g.map[pp.k + '|' + d] ? 1 : ''), g.days.filter(d => g.map[pp.k + '|' + d]).length])];
+  const ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = [24, ...g.days.map(() => 4), 14].map(w => typeof w === 'number' ? { wch: w } : w);
+  const det = [['Ngày', 'Họ tên', 'Ca / ghi chú', 'Người khai báo'], ...staff.rows.slice().sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name)).map(r => [vn(r.date), r.name, r.note || '', r.user || ''])];
+  const wd = XLSX.utils.aoa_to_sheet(det); wd['!cols'] = [12, 24, 22, 18].map(w => ({ wch: w }));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Bảng công tháng'); XLSX.utils.book_append_sheet(wb, wd, 'Chi tiết');
+  save(wb, 'nhan-su-' + slug() + '-' + m + '.xlsx');
+};
+
 /* ---------- danh mục mã hàng (quản lý chỉnh sửa) ---------- */
 function renderCat() {
   $('catForm').classList.toggle('hide', role !== 'admin');
@@ -519,6 +653,7 @@ $('month').onchange = e => { if (e.target.value) { ym = e.target.value; render()
 $('tDay').onclick = () => { mode = 'day'; render(); };
 $('tMonth').onclick = () => { mode = 'month'; ym = sel.slice(0, 7); render(); };
 $('tStock').onclick = () => { mode = 'stock'; render(); };
+$('tStaff').onclick = () => { mode = 'staff'; render(); };
 $('tCat').onclick = () => { mode = 'cat'; render(); };
 $('tLog').onclick = () => { mode = 'log'; render(); loadLog(); };
 
