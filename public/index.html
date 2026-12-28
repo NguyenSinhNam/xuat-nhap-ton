@@ -41,7 +41,7 @@ tfoot td{font-weight:700}
 .mut{color:var(--mut);font-size:13px}
 .sw{position:relative}.sug{position:absolute;left:0;right:0;top:100%;z-index:20;background:var(--card);border:1px solid var(--bd);border-radius:8px;max-height:220px;overflow:auto;box-shadow:0 4px 12px rgba(0,0,0,.2)}
 .sug div{padding:9px 10px;cursor:pointer;display:flex;justify-content:space-between;gap:8px}.sug div:hover{background:var(--bg)}
-#lRows td{white-space:normal}#grid th,#grid td{padding:6px 5px;text-align:center}#grid th:first-child,#grid td:first-child{text-align:left;position:sticky;left:0;background:var(--card)}#login.hide{display:none!important}.hide{display:none!important}
+.b-ot{background:#d97706;color:#fff}#lRows td{white-space:normal}#grid th,#grid td{padding:6px 5px;text-align:center}#grid th:first-child,#grid td:first-child{text-align:left;position:sticky;left:0;background:var(--card)}#login.hide{display:none!important}.hide{display:none!important}
 </style>
 </head>
 <body>
@@ -166,16 +166,18 @@ tfoot td{font-weight:700}
     <input type="date" id="sDate">
     <button id="sNext">›</button>
     <button id="sToday">Hôm nay</button>
+    <button id="sTomorrow">Ngày mai</button>
     <span id="sBadge" class="badge"></span>
     <span class="grow"></span>
     <button id="xStaff" class="pri">⬇ Xuất Excel bảng công tháng</button>
   </div>
-  <p id="sRo" class="card mut hide">Tài khoản này chỉ được xem. Muốn khai báo nhân sự, hãy đăng nhập bằng mật khẩu của bộ phận.</p>
+  <p id="sNotice" class="card mut"></p>
+  <p id="sRo" class="card mut hide">Tài khoản này chỉ được xem. Muốn báo công, hãy đăng nhập bằng mật khẩu của bộ phận.</p>
   <div id="staffForm" class="card">
-    <b>Khai báo người làm việc trong ngày</b>
+    <b id="sFormTitle">Báo công cho ngày mai</b>
     <div id="chips" class="row" style="margin:8px 0"></div>
     <div class="form">
-      <input id="sName" class="wide" placeholder="Họ tên">
+      <div class="wide sw"><input id="sName" autocomplete="off" style="width:100%" placeholder="Họ tên (bấm để chọn tên đã có, hoặc gõ tên mới)"><div id="sSug" class="sug hide"></div></div>
       <input id="sNote" class="wide" placeholder="Ca / ghi chú (không bắt buộc)">
       <input id="sOt" type="number" min="0" max="24" step="0.5" placeholder="Giờ tăng ca">
     </div>
@@ -197,7 +199,7 @@ tfoot td{font-weight:700}
     <div class="row"><b>Bảng công tháng <span id="sMonthLbl"></span></b><span class="grow"></span><span class="mut">Quy đổi tăng ca: <input id="otDiv" type="number" min="1" step="0.5" value="8" style="width:70px;padding:4px 6px"> giờ = 1 công</span></div>
     <table id="grid"></table>
   </div>
-  <p class="mut">Mỗi bộ phận khai báo người làm việc của riêng mình, chỉ thêm, sửa, xoá được trong đúng ngày hôm nay. Sang ngày mới, danh sách ngày cũ tự khoá.</p>
+  <p class="mut">Mỗi bộ phận báo công trước 1 ngày (ví dụ ngày 29 báo cho ngày 30). Danh sách của một ngày được khoá lúc 17:00 (giờ Việt Nam) của chính ngày đó. Giờ tăng ca nhập được đến hết ngày làm việc.</p>
 </section>
 
 <section id="vCat" class="hide">
@@ -245,10 +247,13 @@ const $ = id => document.getElementById(id);
 const p2 = n => String(n).padStart(2, '0');
 const iso = d => d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
 const todayStr = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
+const tomorrowStr = () => { const d = new Date(todayStr() + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); };
+const vnMinutes = () => { const t = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit' }).split(':'); return (+t[0] % 24) * 60 + +t[1]; };
 const vn = s => s.split('-').reverse().join('/');
 const fmt = n => (Math.round(n * 1000) / 1000).toLocaleString('vi-VN');
 let data = {}, sel = todayStr(), ym = sel.slice(0, 7), mode = 'day', editId = null;
-let dept = '', depts = [], role = '', canWrite = true, catalog = [], flags = {}, staff = { rows: [], names: [], month: '', dept: '' }, editStaffId = null, loadingStaff = false, loadedFrom = '', logRows = [], delay = 60000, lastOk = 0, loading = false;
+let rsel = tomorrowStr(), staffCfg = { cutoff: 17 };
+let dept = '', depts = [], role = '', canWrite = true, catalog = [], flags = {}, staff = { rows: [], names: [], month: '', dept: '' }, editStaffId = null, loadingStaff = false, loadedFrom = '', logRows = [], delay = 90000, lastOk = 0, loading = false;
 try { dept = localStorage.getItem('nx-dept') || ''; } catch (e) {}
 let pw = '', userName = '';
 try { userName = localStorage.getItem('nx-user') || ''; } catch (e) {}
@@ -282,17 +287,17 @@ function fillDepts() {
   $('addDept').classList.toggle('hide', role !== 'admin');
   $('deptNote').textContent = (role === 'admin' ? (canWrite ? 'Quản lý: xem và ghi mọi bộ phận.' : 'Quản lý: xem tất cả bộ phận (chỉ xem).') : 'Bạn chỉ thấy bộ phận của mình.') + ' Người dùng: ' + userName;
 }
-async function refresh(fresh) {
+async function refresh(fresh, cat) {
   const asked = dept, from = winFrom();
   loading = true;
   try {
-    const j = await api('GET', null, '&from=' + from + (fresh ? '&fresh=1' : ''));
+    const j = await api('GET', null, '&from=' + from + (fresh ? '&fresh=1' : '') + (cat ? '&cat=1' : ''));
     if (asked !== dept) return;
     depts = j.depts; dept = j.dept; role = j.role || 'dept'; canWrite = j.canWrite !== false; try { localStorage.setItem('nx-dept', dept); } catch (e) {}
     catalog = j.catalog || []; flags = { strict: !!j.strict, block: !!j.blockNegative }; loadedFrom = from;
     fillDepts(); data = {};
     j.rows.forEach(r => (data[r.date] = data[r.date] || []).push(r));
-    lastOk = Date.now(); delay = 60000;
+    lastOk = Date.now(); delay = 90000;
     $('status').textContent = 'Đã đồng bộ ' + new Date().toLocaleTimeString('vi-VN');
     render();
   } catch (e) {
@@ -326,7 +331,7 @@ function render() {
   if (mode === 'log' && role !== 'admin') mode = 'day';
   if (loadedFrom && winFrom() < loadedFrom && !loading) refresh();
   const M = { day: 'Day', month: 'Month', stock: 'Stock', staff: 'Staff', cat: 'Cat', log: 'Log' };
-  if (mode === 'staff' && staff.month !== sel.slice(0, 7) && !loadingStaff && userName) loadStaff();
+  if (mode === 'staff' && staff.month !== rsel.slice(0, 7) && !loadingStaff && userName) loadStaff();
   Object.keys(M).forEach(k => { $('t' + M[k]).classList.toggle('on', mode === k); $('v' + M[k]).classList.toggle('hide', mode !== k); });
   $('tLog').classList.toggle('hide', role !== 'admin');
   fillCodes();
@@ -492,16 +497,21 @@ function renderStock() {
 $('fStock').oninput = renderStock;
 const stockAoa = () => [['Mã hàng', 'Tên hàng', 'Tổng nhập', 'Tổng xuất', 'Tồn kho', 'Tồn tối thiểu', 'Tình trạng'], ...stockList().map(s => [s.code, s.name || '', s.in, s.out, s.in - s.out, s.min || '', stState(s.in - s.out, s.min)])];
 
-/* ---------- nhân sự làm việc theo ngày ---------- */
+/* ---------- nhân sự: báo công cho ngày mai trước giờ chốt ---------- */
 async function loadStaff(fresh) {
-  const m = sel.slice(0, 7), asked = dept; loadingStaff = true;
+  const m = rsel.slice(0, 7), asked = dept; loadingStaff = true;
   try {
     const j = await api('GET', null, '&view=roster&month=' + m + (fresh ? '&fresh=1' : ''));
     if (asked !== dept) return;
-    staff = { rows: j.rows, names: j.names, month: j.month, dept: j.dept }; renderStaff();
+    staffCfg = { cutoff: j.cutoff || 17 };
+    staff = { rows: j.rows, names: j.names, lastNotes: j.lastNotes || {}, month: j.month, dept: j.dept }; renderStaff();
   } catch (e) { $('status').textContent = e.message; }
   finally { loadingStaff = false; }
 }
+// Báo trước 1 ngày: danh sách ngày mai luôn sửa được; danh sách hôm nay sửa được đến giờ khoá (mặc định 17:00).
+// Giờ tăng ca nhập được suốt hôm nay và cùng lúc báo cho ngày mai.
+const rosterEditable = d => canWrite && (d === tomorrowStr() || (d === todayStr() && vnMinutes() < staffCfg.cutoff * 60));
+const otEditable = d => canWrite && (d === todayStr() || d === tomorrowStr());
 function staffGrid() {
   const people = [], seen = {}, map = {};
   staff.rows.forEach(r => {
@@ -511,41 +521,48 @@ function staffGrid() {
     map[key] = { note: r.note || '', ot: (prev ? prev.ot : 0) + (+r.ot || 0) };
   });
   people.sort((a, b) => a.name.localeCompare(b.name));
-  const days = daysOf(staff.month || sel.slice(0, 7)), div = Math.max(1, parseFloat($('otDiv').value) || 8);
+  const days = daysOf(staff.month || rsel.slice(0, 7)), div = Math.max(1, parseFloat($('otDiv').value) || 8);
   people.forEach(pp => { pp.days = 0; pp.ot = 0; days.forEach(d => { const v = map[pp.k + '|' + d]; if (v) { pp.days++; pp.ot += v.ot; } }); pp.eq = pp.days + pp.ot / div; });
   return { people, map, days, div };
 }
-function clearStaffForm() { $('sName').value = ''; $('sNote').value = ''; $('sOt').value = ''; editStaffId = null; $('sAdd').textContent = 'Thêm người'; $('sCancel').classList.add('hide'); $('sErr').textContent = ''; }
+function clearStaffForm() { $('sSug').classList.add('hide'); $('sName').value = ''; $('sNote').value = ''; $('sOt').value = ''; editStaffId = null; $('sAdd').textContent = 'Thêm người'; $('sCancel').classList.add('hide'); $('sErr').textContent = ''; }
 async function staffCall(body) {
   $('sErr').textContent = '';
-  try { const j = await api('POST', body); await loadStaff(true); return j; } catch (e) { $('sErr').textContent = e.message; }
+  try { const j = await api('POST', body); await loadStaff(true); return j; } catch (e) { $('sErr').textContent = e.message; await loadStaff(true); }
 }
 function renderStaff() {
-  const open = canEdit(sel), ready = staff.month === sel.slice(0, 7);
-  $('sDate').value = sel;
-  const b = $('sBadge');
-  b.textContent = !canWrite ? '👁 Chỉ xem' : open ? '🔓 Đang mở' : (sel > todayStr() ? '⏳ Chưa tới ngày' : '🔒 Đã khoá');
-  b.className = 'badge ' + (open ? 'b-open' : 'b-lock');
-  $('staffForm').classList.toggle('hide', !open); $('sRo').classList.toggle('hide', canWrite);
-  const day = ready ? staff.rows.filter(r => r.date === sel) : [], have = new Set(day.map(r => nk(r.name)));
+  const tod = todayStr(), tom = tomorrowStr(), cut = staffCfg.cutoff, edit = rosterEditable(rsel), otOk = otEditable(rsel), ready = staff.month === rsel.slice(0, 7);
+  $('sDate').value = rsel;
+  const b = $('sBadge'); let txt, cls = 'b-lock', note;
+  const left = cut * 60 - vnMinutes(), lt = Math.floor(left / 60) + ' giờ ' + (left % 60) + ' phút';
+  if (!canWrite) { txt = '👁 Chỉ xem'; note = ''; }
+  else if (rsel === tom) { txt = '🔓 Đang nhận báo công'; cls = 'b-open'; note = 'Báo trước 1 ngày: đang nhận danh sách ngày ' + vn(tom) + '. Danh sách được khoá lúc ' + cut + ':00 ngày ' + vn(tom) + '.'; }
+  else if (rsel === tod && edit) { txt = '🔓 Hôm nay: còn sửa được'; cls = 'b-open'; note = 'Danh sách hôm nay còn sửa được đến ' + cut + ':00 (còn ' + lt + '). Sau đó khoá, riêng giờ tăng ca vẫn nhập được đến hết hôm nay.'; }
+  else if (rsel === tod) { txt = '🟡 Đã khoá, nhập tăng ca được'; cls = 'b-ot'; note = 'Danh sách hôm nay đã khoá từ ' + cut + ':00. Bạn vẫn nhập hoặc sửa được giờ tăng ca đến hết hôm nay.'; }
+  else if (rsel > tom) { txt = '⏳ Chưa tới hạn báo'; note = 'Chỉ báo trước 1 ngày: báo được cho ngày mai (' + vn(tom) + ').'; }
+  else { txt = '🔒 Đã khoá'; note = 'Ngày đã qua, không sửa được.'; }
+  b.textContent = txt; b.className = 'badge ' + cls; $('sNotice').textContent = note; $('sNotice').classList.toggle('hide', !note);
+  $('staffForm').classList.toggle('hide', !edit); $('sRo').classList.toggle('hide', canWrite);
+  $('sFormTitle').textContent = 'Báo công cho ngày ' + vn(rsel);
+  const day = ready ? staff.rows.filter(r => r.date === rsel) : [], have = new Set(day.map(r => nk(r.name)));
   const chips = $('chips'); chips.textContent = '';
-  if (open && ready) staff.names.filter(n => !have.has(nk(n))).slice(0, 40).forEach(n => {
-    const c = document.createElement('button'); c.className = 'sm'; c.textContent = '+ ' + n; c.onclick = () => staffCall({ action: 'rosterAdd', name: n, note: '', ot: 0 }); chips.appendChild(c);
+  if (edit && ready) staff.names.filter(n => !have.has(nk(n))).slice(0, 40).forEach(n => {
+    const c = document.createElement('button'); c.className = 'sm'; c.textContent = '+ ' + n; c.onclick = () => staffCall({ action: 'rosterAdd', date: rsel, name: n, note: (staff.lastNotes || {})[n] || '', ot: 0 }); chips.appendChild(c);
   });
   const otDay = day.reduce((a, r) => a + (+r.ot || 0), 0);
-  $('sCount').textContent = ready ? 'Ngày ' + vn(sel) + ': ' + day.length + ' người làm việc, tăng ca tổng ' + fmt(otDay) + ' giờ' : 'Đang tải…';
+  $('sCount').textContent = ready ? 'Ngày ' + vn(rsel) + ': ' + day.length + ' người làm việc, tăng ca tổng ' + fmt(otDay) + ' giờ' : 'Đang tải…';
   const tb = $('sRows'); tb.textContent = '';
   day.forEach((r, i) => {
     const tr = document.createElement('tr'); cell(tr, i + 1); cell(tr, r.name); cell(tr, r.note || '');
-    const tdo = cell(tr, open ? '' : (r.ot ? fmt(r.ot) : ''), 'n');
-    if (open) {
+    const tdo = cell(tr, otOk ? '' : (r.ot ? fmt(r.ot) : ''), 'n');
+    if (otOk) {
       const inp = document.createElement('input'); inp.type = 'number'; inp.min = 0; inp.max = 24; inp.step = 0.5; inp.value = r.ot || ''; inp.placeholder = '0'; inp.style.cssText = 'width:80px;padding:4px 6px;text-align:right';
       inp.onchange = () => staffCall({ action: 'rosterOt', id: r.id, ot: parseFloat(inp.value) || 0 });
       tdo.appendChild(inp);
     }
     cell(tr, r.user || '');
     const td = cell(tr, '');
-    if (open) {
+    if (edit) {
       const e = document.createElement('button'); e.className = 'sm'; e.textContent = 'Sửa';
       e.onclick = () => { editStaffId = r.id; $('sName').value = r.name; $('sNote').value = r.note || ''; $('sOt').value = r.ot || ''; $('sAdd').textContent = 'Lưu thay đổi'; $('sCancel').classList.remove('hide'); $('sName').focus(); };
       const x = document.createElement('button'); x.className = 'sm'; x.textContent = 'Xoá'; x.style.marginLeft = '4px';
@@ -554,12 +571,12 @@ function renderStaff() {
     }
     tb.appendChild(tr);
   });
-  if (ready && !day.length) { const tr = document.createElement('tr'), td = cell(tr, 'Chưa khai báo ai trong ngày này'); td.className = 'mut'; tb.appendChild(tr); }
+  if (ready && !day.length) { const tr = document.createElement('tr'), td = cell(tr, 'Chưa báo ai cho ngày này'); td.className = 'mut'; tb.appendChild(tr); }
   // bảng công tháng: ✓ = có đi làm, ✓+n = có đi làm và tăng ca n giờ
   const g = staffGrid(), gt = $('grid'); gt.textContent = '';
-  $('sMonthLbl').textContent = (staff.month || sel.slice(0, 7)).split('-').reverse().join('/');
+  $('sMonthLbl').textContent = (staff.month || rsel.slice(0, 7)).split('-').reverse().join('/');
   const hr = document.createElement('tr'); const th0 = document.createElement('th'); th0.textContent = 'Họ tên'; hr.appendChild(th0);
-  g.days.forEach(d => { const th = document.createElement('th'); th.textContent = +d.slice(8); if (d === sel) th.style.color = 'var(--pri)'; hr.appendChild(th); });
+  g.days.forEach(d => { const th = document.createElement('th'); th.textContent = +d.slice(8); if (d === rsel) th.style.color = 'var(--pri)'; hr.appendChild(th); });
   ['Ngày công', 'Giờ tăng ca', 'Công quy đổi'].forEach(t => { const th = document.createElement('th'); th.textContent = t; th.style.whiteSpace = 'normal'; hr.appendChild(th); });
   gt.appendChild(hr);
   g.people.forEach(pp => {
@@ -575,27 +592,49 @@ function renderStaff() {
 }
 try { $('otDiv').value = localStorage.getItem('nx-otdiv') || 8; } catch (e) {}
 $('otDiv').onchange = () => { try { localStorage.setItem('nx-otdiv', $('otDiv').value); } catch (e) {} renderStaff(); };
+// Gợi ý tên đã từng báo: bấm vào ô hoặc gõ để lọc, chọn xong tự điền ca của lần trước
+function showNameSug() {
+  const box = $('sSug'), f = nk($('sName').value); box.textContent = '';
+  if (!rosterEditable(rsel)) { box.classList.add('hide'); return; }
+  const have = new Set(staff.rows.filter(r => r.date === rsel).map(r => nk(r.name)));
+  const list = (staff.names || []).filter(n => !have.has(nk(n)) && (!f || nk(n).includes(f))).slice(0, 40);
+  if (!list.length || (f && list.every(n => nk(n) === f))) { box.classList.add('hide'); return; }
+  list.forEach(n => {
+    const d = document.createElement('div'), a = document.createElement('span'), c = document.createElement('span'), nt = (staff.lastNotes || {})[n] || '';
+    a.textContent = n; c.className = 'mut'; c.textContent = nt; d.append(a, c);
+    d.onpointerdown = e => { e.preventDefault(); $('sName').value = n; if (!$('sNote').value) $('sNote').value = nt; box.classList.add('hide'); $('sNote').focus(); };
+    box.appendChild(d);
+  });
+  box.classList.remove('hide');
+}
+$('sName').oninput = showNameSug; $('sName').onfocus = showNameSug; $('sName').onblur = () => {
+  $('sSug').classList.add('hide');
+  const k = nk($('sName').value), n = k && !editStaffId && (staff.names || []).find(x => nk(x) === k);
+  if (n) { $('sName').value = n; if (!$('sNote').value) $('sNote').value = (staff.lastNotes || {})[n] || ''; }
+};
 $('sAdd').onclick = async () => {
-  if (!canEdit(sel)) { $('sErr').textContent = 'Ngày này đã khoá.'; return; }
+  if (!rosterEditable(rsel)) { $('sErr').textContent = 'Danh sách này đã khoá hoặc chưa tới hạn báo.'; return; }
   const name = $('sName').value.trim(); if (!name) { $('sErr').textContent = 'Nhập họ tên.'; return; }
   const note = $('sNote').value.trim(), ot = parseFloat($('sOt').value) || 0;
   if (ot < 0 || ot > 24) { $('sErr').textContent = 'Giờ tăng ca phải từ 0 đến 24.'; return; }
-  const j = await staffCall(editStaffId ? { action: 'rosterEdit', id: editStaffId, name, note, ot } : { action: 'rosterAdd', name, note, ot });
+  const j = await staffCall(editStaffId ? { action: 'rosterEdit', id: editStaffId, name, note, ot } : { action: 'rosterAdd', date: rsel, name, note, ot });
   if (j) clearStaffForm();
 };
 $('sCancel').onclick = clearStaffForm;
 $('sName').onkeydown = e => { if (e.key === 'Enter') $('sAdd').click(); };
 $('sCopy').onclick = async () => {
-  if (!canEdit(sel)) return;
-  const j = await staffCall({ action: 'rosterCopy' });
+  if (!rosterEditable(rsel)) return;
+  const j = await staffCall({ action: 'rosterCopy', date: rsel });
   if (j) $('status').textContent = 'Đã chép ' + j.copied + ' người từ ngày ' + vn(j.from);
 };
-const sShift = n => { const d = new Date(sel + 'T00:00:00'); d.setDate(d.getDate() + n); sel = iso(d); clearStaffForm(); render(); };
+const sShift = n => { const d = new Date(rsel + 'T00:00:00'); d.setDate(d.getDate() + n); rsel = iso(d); clearStaffForm(); render(); };
 $('sPrev').onclick = () => sShift(-1); $('sNext').onclick = () => sShift(1);
-$('sToday').onclick = () => { sel = todayStr(); clearStaffForm(); render(); };
-$('sDate').onchange = e => { if (e.target.value) { sel = e.target.value; clearStaffForm(); render(); } };
+$('sToday').onclick = () => { rsel = todayStr(); clearStaffForm(); render(); };
+$('sTomorrow').onclick = () => { rsel = tomorrowStr(); clearStaffForm(); render(); };
+$('sDate').onchange = e => { if (e.target.value) { rsel = e.target.value; clearStaffForm(); render(); } };
+setInterval(() => { if (mode === 'staff') renderStaff(); }, 30000);
 $('xStaff').onclick = () => {
-  const g = staffGrid(), m = staff.month || sel.slice(0, 7), dn = g.days.map(d => +d.slice(8));
+  const g = staffGrid(), m = staff.month || rsel.slice(0, 7), dn = g.days.map(d => +d.slice(8));
   const ws1 = XLSX.utils.aoa_to_sheet([['Họ tên', 'Ngày công', 'Giờ tăng ca', 'Công quy đổi (' + g.div + ' giờ tăng ca = 1 công)'], ...g.people.map(pp => [pp.name, pp.days, pp.ot, Math.round(pp.eq * 100) / 100]),
     [], ['Tổng', g.people.reduce((a, pp) => a + pp.days, 0), g.people.reduce((a, pp) => a + pp.ot, 0), Math.round(g.people.reduce((a, pp) => a + pp.eq, 0) * 100) / 100]]);
   ws1['!cols'] = [24, 12, 14, 34].map(w => ({ wch: w }));
@@ -620,7 +659,7 @@ function renderCat() {
     if (role === 'admin') {
       const e = document.createElement('button'); e.className = 'sm'; e.textContent = 'Sửa'; e.onclick = () => { $('cCode').value = c.code; $('cName').value = c.name || ''; $('cMin').value = c.min || ''; $('cCode').focus(); };
       const x = document.createElement('button'); x.className = 'sm'; x.textContent = 'Xoá'; x.style.marginLeft = '4px';
-      x.onclick = async () => { if (!confirm('Xoá mã ' + c.code + ' khỏi danh mục? (dữ liệu nhập xuất cũ vẫn giữ)')) return; try { await api('POST', { action: 'deleteCode', code: c.code }); await refresh(true); } catch (err) { $('cErr').textContent = err.message; } };
+      x.onclick = async () => { if (!confirm('Xoá mã ' + c.code + ' khỏi danh mục? (dữ liệu nhập xuất cũ vẫn giữ)')) return; try { await api('POST', { action: 'deleteCode', code: c.code }); await refresh(true, true); } catch (err) { $('cErr').textContent = err.message; } };
       td.append(e, x);
     }
     tb.appendChild(tr);
@@ -631,7 +670,7 @@ $('cSave').onclick = async () => {
   const code = $('cCode').value.trim(); if (!code) { $('cErr').textContent = 'Nhập mã hàng.'; return; }
   try {
     await api('POST', { action: 'saveCode', code, name: $('cName').value.trim(), min: parseFloat($('cMin').value) || 0 });
-    ['cCode', 'cName', 'cMin'].forEach(k => $(k).value = ''); $('cErr').textContent = ''; await refresh(true);
+    ['cCode', 'cName', 'cMin'].forEach(k => $(k).value = ''); $('cErr').textContent = ''; await refresh(true, true);
   } catch (e) { $('cErr').textContent = e.message; }
 };
 function renderLog() {
@@ -679,7 +718,7 @@ $('month').onchange = e => { if (e.target.value) { ym = e.target.value; render()
 $('tDay').onclick = () => { mode = 'day'; render(); };
 $('tMonth').onclick = () => { mode = 'month'; ym = sel.slice(0, 7); render(); };
 $('tStock').onclick = () => { mode = 'stock'; render(); };
-$('tStaff').onclick = () => { mode = 'staff'; render(); };
+$('tStaff').onclick = () => { mode = 'staff'; rsel = tomorrowStr(); render(); };
 $('tCat').onclick = () => { mode = 'cat'; render(); };
 $('tLog').onclick = () => { mode = 'log'; render(); loadLog(); };
 
