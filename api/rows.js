@@ -28,7 +28,7 @@ function noteFail(ip) { const f = fails[ip]; if (!f || Date.now() - f.t > 600000
 const HEAD = ['id', 'date', 'time', 'type', 'item', 'qty', 'partner', 'note', 'user'];
 const CAT_TAB = '_DanhMuc', CAT_HEAD = ['code', 'name', 'min'];
 const LOG_TAB = '_NhatKy', LOG_HEAD = ['time', 'dept', 'user', 'action', 'detail'];
-const ROS_TAB = '_NhanSu', ROS_HEAD = ['id', 'date', 'dept', 'name', 'note', 'user', 'ot'];
+const ROS_TAB = '_NhanSu', ROS_HEAD = ['id', 'date', 'dept', 'name', 'note', 'user', 'ot', 'kind'];
 const SID = () => process.env.SHEET_ID;
 // Giờ khoá danh sách của chính ngày làm việc (giờ Việt Nam). Đổi bằng biến ROSTER_CUTOFF_HOUR, mặc định 17.
 const CUT = () => { const n = parseInt(process.env.ROSTER_CUTOFF_HOUR, 10); return n >= 1 && n <= 23 ? n : 17; };
@@ -105,10 +105,10 @@ async function readCat(sheets, force) {
 async function readRoster(sheets, force) {
   if (!force && isFresh(C.ros, 8000)) return C.ros.v;
   await ensureTab(sheets, ROS_TAB, ROS_HEAD);
-  const r = await sheets.spreadsheets.values.get({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A1:G` });
+  const r = await sheets.spreadsheets.values.get({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A1:H` });
   const vals = r.data.values || [];
-  if (vals.length && vals[0][6] !== 'ot') await sheets.spreadsheets.values.update({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A1:G1`, valueInputOption: 'RAW', requestBody: { values: [ROS_HEAD] } });
-  const v = vals.slice(1).map((x, i) => ({ id: x[0], date: x[1] || '', dept: x[2] || '', name: x[3] || '', note: x[4] || '', user: x[5] || '', ot: parseFloat(x[6]) || 0, _n: i + 2 })).filter(x => x.id);
+  if (vals.length && (vals[0][6] !== 'ot' || vals[0][7] !== 'kind')) await sheets.spreadsheets.values.update({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A1:H1`, valueInputOption: 'RAW', requestBody: { values: [ROS_HEAD] } });
+  const v = vals.slice(1).map((x, i) => ({ id: x[0], date: x[1] || '', dept: x[2] || '', name: x[3] || '', note: x[4] || '', user: x[5] || '', ot: parseFloat(x[6]) || 0, kind: x[7] === 'half' ? 'half' : 'hc', _n: i + 2 })).filter(x => x.id);
   C.ros = { t: Date.now(), v }; return v;
 }
 async function log(sheets, dept, user, action, detail) {
@@ -173,16 +173,17 @@ async function handleRoster({ sheets, method, q, body, tab, user, now }) {
   const mine = all.filter(r => r.dept === tab);
   // Tên đã từng báo của bộ phận (giữ cách viết lần đầu, ghi chú/ca gần nhất) để chọn lại không cần nhập mới
   const known = {};
-  mine.forEach(r => { const k = norm(r.name); if (!k) return; const e = known[k] || (known[k] = { name: r.name, note: '' }); if (r.note) e.note = r.note; });
+  mine.forEach(r => { const k = norm(r.name); if (!k) return; const e = known[k] || (known[k] = { name: r.name, note: '', kind: 'hc' }); if (r.note) e.note = r.note; e.kind = r.kind; });
   if (method === 'GET') {
     const month = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : tomorrow.slice(0, 7);
-    const names = Object.values(known).map(e => e.name).sort((a, b) => a.localeCompare(b)), lastNotes = {};
-    Object.values(known).forEach(e => { lastNotes[e.name] = e.note; });
-    return { today: date, tomorrow, cutoff, todayOpen, dept: tab, month, rows: mine.filter(r => r.date.startsWith(month)).map(pub), names, lastNotes };
+    const names = Object.values(known).map(e => e.name).sort((a, b) => a.localeCompare(b)), lastNotes = {}, lastKinds = {};
+    Object.values(known).forEach(e => { lastNotes[e.name] = e.note; lastKinds[e.name] = e.kind; });
+    return { today: date, tomorrow, cutoff, todayOpen, dept: tab, month, rows: mine.filter(r => r.date.startsWith(month)).map(pub), names, lastNotes, lastKinds };
   }
   const act = body.action;
   const nameOf = () => { const n = String(body.name || '').trim().replace(/\s+/g, ' ').slice(0, 60); if (!norm(n)) throw bad('Nhập tên người làm việc'); return known[norm(n)] ? known[norm(n)].name : n; };
   const note = String(body.note || '').trim().slice(0, 100);
+  const kind = body.kind === 'half' ? 'half' : 'hc';  // hc = hành chính (cả ngày), half = nửa ngày
   const otN = Number(body.ot), ot = otN > 0 ? Math.min(24, Math.round(otN * 100) / 100) : 0;
   const newId = i => Date.now().toString(36) + Math.random().toString(36).slice(2, 5) + i;
   const target = /^\d{4}-\d{2}-\d{2}$/.test(String(body.date || '')) ? String(body.date) : tomorrow;
@@ -199,16 +200,16 @@ async function handleRoster({ sheets, method, q, body, tab, user, now }) {
     needEditable(target);
     const name = nameOf();
     if (dup(name, target)) throw bad('Người này đã được báo cho ngày ' + target);
-    await sheets.spreadsheets.values.append({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A:G`, valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS', requestBody: { values: [[newId(0), target, tab, name, note, user, ot]] } });
-    C.ros = null; await log(sheets, tab, user, 'Nhân sự: báo ngày ' + target, name + (note ? ' | ' + note : '') + (ot ? ' | tăng ca ' + ot + 'h' : ''));
+    await sheets.spreadsheets.values.append({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A:H`, valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS', requestBody: { values: [[newId(0), target, tab, name, note, user, ot, kind]] } });
+    C.ros = null; await log(sheets, tab, user, 'Nhân sự: báo ngày ' + target, name + (kind === 'half' ? ' | nửa ngày' : ' | hành chính') + (note ? ' | ' + note : '') + (ot ? ' | tăng ca ' + ot + 'h' : ''));
     return { ok: true };
   }
   if (act === 'rosterEdit') {
     const row = findRow(); needEditable(row.date);
     const name = nameOf();
     if (dup(name, row.date, row.id)) throw bad('Người này đã được báo cho ngày ' + row.date);
-    await sheets.spreadsheets.values.update({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A${row._n}:G${row._n}`, valueInputOption: 'RAW', requestBody: { values: [[row.id, row.date, row.dept, name, note, row.user, ot]] } });
-    C.ros = null; await log(sheets, tab, user, 'Nhân sự: sửa ' + row.date, `${row.name} => ${name}${note ? ' | ' + note : ''} | tăng ca ${row.ot || 0}h => ${ot}h`);
+    await sheets.spreadsheets.values.update({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A${row._n}:H${row._n}`, valueInputOption: 'RAW', requestBody: { values: [[row.id, row.date, row.dept, name, note, row.user, ot, body.kind === undefined ? row.kind : kind]] } });
+    C.ros = null; await log(sheets, tab, user, 'Nhân sự: sửa ' + row.date, `${row.name} => ${name}${note ? ' | ' + note : ''} | ${(body.kind === undefined ? row.kind : kind) === 'half' ? 'nửa ngày' : 'hành chính'} | tăng ca ${row.ot || 0}h => ${ot}h`);
     return { ok: true };
   }
   // Giờ tăng ca: nhập được suốt ngày làm việc (đến hết hôm nay) và cùng lúc báo cho ngày mai; qua ngày thì khoá
@@ -219,9 +220,15 @@ async function handleRoster({ sheets, method, q, body, tab, user, now }) {
     C.ros = null; await log(sheets, tab, user, 'Nhân sự: tăng ca ' + row.date, `${row.name}: ${row.ot || 0}h => ${ot}h`);
     return { ok: true };
   }
+  if (act === 'rosterKind') {
+    const row = findRow(); needEditable(row.date);
+    await sheets.spreadsheets.values.update({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!H${row._n}`, valueInputOption: 'RAW', requestBody: { values: [[kind]] } });
+    C.ros = null; await log(sheets, tab, user, 'Nhân sự: loại công ' + row.date, `${row.name}: ${row.kind === 'half' ? 'nửa ngày' : 'hành chính'} => ${kind === 'half' ? 'nửa ngày' : 'hành chính'}`);
+    return { ok: true };
+  }
   if (act === 'rosterDelete') {
     const row = findRow(); needEditable(row.date);
-    await sheets.spreadsheets.values.clear({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A${row._n}:G${row._n}` });
+    await sheets.spreadsheets.values.clear({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A${row._n}:H${row._n}` });
     C.ros = null; await log(sheets, tab, user, 'Nhân sự: xoá ' + row.date, row.name);
     return { ok: true };
   }
@@ -232,7 +239,7 @@ async function handleRoster({ sheets, method, q, body, tab, user, now }) {
     if (!prev.length) throw bad('Chưa có ngày trước để chép');
     const from = prev[prev.length - 1], add = mine.filter(r => r.date === from && !have.has(norm(r.name)));
     if (!add.length) throw bad('Danh sách ngày ' + from + ' đã có đủ trong ngày ' + target);
-    await sheets.spreadsheets.values.append({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A:G`, valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS', requestBody: { values: add.map((r, i) => [newId(i), target, tab, r.name, r.note, user, 0]) } });
+    await sheets.spreadsheets.values.append({ spreadsheetId: SID(), range: `${qt(ROS_TAB)}!A:H`, valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS', requestBody: { values: add.map((r, i) => [newId(i), target, tab, r.name, r.note, user, 0, r.kind]) } });
     C.ros = null; await log(sheets, tab, user, 'Nhân sự: chép từ ' + from + ' cho ' + target, add.map(r => r.name).join(', '));
     return { ok: true, copied: add.length, from };
   }
